@@ -92,7 +92,16 @@ test-engine: ## gofmt, go mod tidy check, go vet and go test -race on the engine
 engine: engine-tools check-ndk check-jdk17 ## Build android/core/engine/libs/engine.aar with gomobile bind
 	@case "$(ENGINE_STAGE)" in "$(HOME)"*|*"$$(id -un)"*|/|"") \
 	  echo "ENGINE_STAGE=$(ENGINE_STAGE) must not contain HOME or the user name" >&2; exit 1;; esac
-	@mkdir -p "$(dir $(ENGINE_AAR))" "$(ENGINE_STAGE)"
+	@mkdir -p "$(dir $(ENGINE_AAR))"
+	@# The stage path is predictable: it must be ours and private, or another
+	@# local user could swap the sources before gomobile bind runs.
+	@parent="$(patsubst %/,%,$(dir $(ENGINE_STAGE)))"; \
+	mkdir -p -m 700 "$$parent"; \
+	if [ "$$(stat -c %u "$$parent")" = "$$(id -u)" ]; then chmod 700 "$$parent"; fi; \
+	mkdir -p "$(ENGINE_STAGE)"; \
+	if [ "$$(stat -c %u "$$parent")" != "$$(id -u)" ] || [ "$$(stat -c %a "$$parent")" != 700 ]; then \
+	  echo "ENGINE_STAGE parent $$parent must be owned by $$(id -un) with mode 700" >&2; exit 1; \
+	fi
 	rsync -a --delete "$(ENGINE_DIR)/" "$(ENGINE_STAGE)/"
 	cd "$(ENGINE_STAGE)" && \
 	  PATH="$(TOOLS_BIN):$(JAVA17_HOME)/bin:$$PATH" \
@@ -144,11 +153,14 @@ apk-release: engine ## Build the engine, then the unsigned release APK (no signi
 	@test -f "$(APK_RELEASE)" || { echo "apk-release: $(APK_RELEASE) not found" >&2; exit 1; }
 	@# AGP names the output *-unsigned.apk only without a signingConfig; also
 	@# reject a v1 (META-INF) or v2+ (APK Signing Block) signature.
-	@if unzip -Z1 "$(APK_RELEASE)" | grep -E -q '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$$' || \
+	@entries="$$(unzip -Z1 "$(APK_RELEASE)")"; \
+	if grep -E -q '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$$' <<<"$$entries" || \
 	   LC_ALL=C grep -a -q -F 'APK Sig Block 42' "$(APK_RELEASE)"; then \
 	  echo "apk-release: $(APK_RELEASE) is signed; release builds must stay unsigned (ADR-023)" >&2; exit 1; \
 	fi
 	@echo "apk-release: $(APK_RELEASE) (unsigned, $$(du -h "$(APK_RELEASE)" | cut -f1))"
+	@# Ties the artifact to this build log (compare before signing, see M0 §13).
+	@echo "apk-release: sha256 $$(sha256sum "$(APK_RELEASE)" | cut -d' ' -f1)"
 
 .PHONY: install
 install: ## Install the debug APK with adb (set ANDROID_SERIAL to pick a device)

@@ -23,6 +23,11 @@ if [[ "${1:-}" == "--strict" ]]; then
   shift
 fi
 
+# Missing tools would make every artifact look clean: fail instead.
+for tool in unzip strings find grep; do
+  command -v "$tool" >/dev/null || { echo "check-paths: required tool '$tool' not found" >&2; exit 2; }
+done
+
 home="${HOME%/}"
 user="$(id -un)"
 if [[ -z "$home" || "$home" == "/" || -z "$user" ]]; then
@@ -57,11 +62,25 @@ allowed() {
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# unpack ARCHIVE DIR: extract, then recurse into nested archives.
+# unpack ARCHIVE DIR [top]: extract, then recurse into nested archives. A
+# top-level artifact that cannot be unpacked, or unpacks to nothing, is an
+# error (exit 2): it must never be reported as clean. Nested entries with an
+# archive extension that are not zips are tolerated (scanned as plain files).
 unpack() {
-  local archive="$1" dir="$2"
+  local archive="$1" dir="$2" top="${3:-}"
   mkdir -p "$dir"
-  unzip -qq -o "$archive" -d "$dir" 2>/dev/null || true
+  if [[ -n "$top" ]]; then
+    if ! unzip -qq -o "$archive" -d "$dir"; then
+      echo "check-paths: cannot unpack $archive" >&2
+      exit 2
+    fi
+    if [[ -z "$(find "$dir" -type f -print -quit)" ]]; then
+      echo "check-paths: $archive unpacked to nothing" >&2
+      exit 2
+    fi
+  else
+    unzip -qq -o "$archive" -d "$dir" 2>/dev/null || true
+  fi
   local nested
   while IFS= read -r -d '' nested; do
     unpack "$nested" "$nested.d"
@@ -82,7 +101,7 @@ for artifact in "$@"; do
   checked=$((checked + 1))
   name="$(basename "$artifact")"
   work="$tmp/$checked"
-  unpack "$artifact" "$work"
+  unpack "$artifact" "$work" top
 
   findings=""
   exempted=0
