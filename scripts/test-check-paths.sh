@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Self-test for scripts/check-paths.sh. Builds small synthetic archives (no real
+# build output, no real paths) and runs the checker under a fake identity: HOME
+# is overridden and `id -un` is shadowed by a stub on PATH. The default identity
+# mirrors the GitHub runner (HOME=/home/runner, user `runner`), where the user
+# name is a dictionary word that also occurs as a code identifier.
+#
+# Usage: test-check-paths.sh   (exit 0 when every case passes)
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+checker="$here/check-paths.sh"
+real_allow="$here/check-paths.allow"
+
+for tool in zip unzip strings; do
+  command -v "$tool" >/dev/null || { echo "test-check-paths: '$tool' is required" >&2; exit 2; }
+done
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/id" <<'EOF'
+#!/bin/sh
+if [ "$1" = "-un" ]; then echo "$FAKE_USER"; else exec /usr/bin/id "$@"; fi
+EOF
+chmod +x "$tmp/bin/id"
+
+# Test-only allowlist: same format as check-paths.allow.
+cat >"$tmp/allow" <<'EOF'
+# fixture: a dex string table entry equal to the user name
+runner  app-debug.apk  classes*.dex  runner
+# an entry can never exempt a HOME match
+runner  app-debug.apk  classes*.dex  /home/runner/work
+EOF
+
+# mkzip OUT NAME=CONTENT...: zip archive whose entries hold the given text.
+mkzip() {
+  local out="$1" d
+  shift
+  d="$(mktemp -d "$tmp/z.XXXXXX")"
+  local spec
+  for spec in "$@"; do
+    mkdir -p "$d/$(dirname "${spec%%=*}")"
+    printf '%s\n' "${spec#*=}" >"$d/${spec%%=*}"
+  done
+  (cd "$d" && zip -q -r "$out" .)
+}
+
+pass=0
+fail=0
+# expect NAME WANT_EXIT USER ALLOWFILE ARGS...: run the checker and compare the exit code.
+expect() {
+  local name="$1" want="$2" user="$3" allow="$4"
+  shift 4
+  local got=0
+  out="$(FAKE_USER="$user" HOME="/home/$user" PATH="$tmp/bin:$PATH" CHECK_PATHS_ALLOW="$allow" \
+    "$checker" "$@" 2>&1)" || got=$?
+  if [[ "$got" == "$want" ]]; then
+    pass=$((pass + 1))
+    echo "ok   $name"
+  else
+    fail=$((fail + 1))
+    echo "FAIL $name: exit $got, want $want"
+    sed 's/^/       | /' <<<"$out"
+  fi
+}
+
+f="$tmp/f"
+mkdir -p "$f/clean" "$f/home" "$f/ident" "$f/manifest" "$f/word" "$f/homeexact" "$f/alice" "$f/rel"
+
+mkzip "$f/inner-clean.jar" "a/B.class=hello world"
+mkzip "$f/clean/engine.aar" "classes.jar.txt=placeholder"
+(cd "$f" && zip -q clean/engine.aar inner-clean.jar)
+mkzip "$f/inner-home.jar" "x/Info.txt=built from /home/runner/work/hopwatch/hopwatch/engine"
+mkzip "$f/home/engine.aar" "R.txt=int id 1"
+(cd "$f" && zip -q home/engine.aar inner-home.jar)
+mkzip "$f/ident/app-debug.apk" "classes8.dex=runner" "classes.dex=running runnable TestRunner runners"
+mkzip "$f/manifest/app-debug.apk" "META-INF/MANIFEST.MF=Built-By: runner"
+mkzip "$f/word/app-debug.apk" "classes2.dex=see runner/cache"
+mkzip "$f/homeexact/app-debug.apk" "classes3.dex=/home/runner/work"
+mkzip "$f/rel/app-release-unsigned.apk" "classes8.dex=runner"
+mkzip "$f/alice/app-debug.apk" "classes8.dex=alice"
+
+none="$tmp/no-allow"
+: >"$none"
+
+expect "clean nested archive"                 0 runner "$none" --strict "$f/clean/engine.aar"
+expect "HOME in nested jar is an error"       1 runner "$none" --strict "$f/home/engine.aar"
+expect "HOME leak in debug is a warning"      0 runner "$none" "$f/home/engine.aar"
+expect "user word in a release APK, no flag"  1 runner "$none" "$f/rel/app-release-unsigned.apk"
+expect "identifier without allowlist fails"   1 runner "$none" --strict "$f/ident/app-debug.apk"
+expect "allowlisted exact identifier is ok"   0 runner "$tmp/allow" --strict "$f/ident/app-debug.apk"
+expect "allowlist is exact: Built-By fails"   1 runner "$tmp/allow" --strict "$f/manifest/app-debug.apk"
+expect "allowlist is exact: path-like fails"  1 runner "$tmp/allow" --strict "$f/word/app-debug.apk"
+expect "allowlist never exempts HOME"         1 runner "$tmp/allow" --strict "$f/homeexact/app-debug.apk"
+expect "allowlist is per artifact (release)"  1 runner "$tmp/allow" --strict "$f/rel/app-release-unsigned.apk"
+expect "allowlist is per user"                1 alice  "$tmp/allow" --strict "$f/alice/app-debug.apk"
+expect "strict: missing artifact fails"       1 runner "$none" --strict "$f/clean/engine.aar" "$f/missing.apk"
+expect "default: missing artifact skipped"    0 runner "$none" "$f/clean/engine.aar" "$f/missing.apk"
+expect "no artifacts at all fails"            1 runner "$none" "$f/missing.apk"
+# The committed allowlist must cover the known runner false positive (dex identifier).
+expect "committed allowlist: runner identifier" 0 runner "$real_allow" --strict "$f/ident/app-debug.apk"
+expect "committed allowlist: Built-By fails"    1 runner "$real_allow" --strict "$f/manifest/app-debug.apk"
+
+echo "test-check-paths: $pass passed, $fail failed"
+[[ $fail -eq 0 ]]

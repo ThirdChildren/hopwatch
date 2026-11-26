@@ -37,6 +37,12 @@ android {
         // unsigned release APK and the user signs it locally with apksigner.
         release {
             isMinifyEnabled = false
+            // The Gradle root is android/, not the git root, so AGP can only
+            // write "NO_SUPPORTED_VCS_FOUND" to META-INF/version-control-info.textproto.
+            // The CI run that builds the APK already ties it to a commit.
+            vcsInfo {
+                include = false
+            }
         }
     }
 

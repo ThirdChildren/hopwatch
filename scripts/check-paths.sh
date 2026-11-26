@@ -6,9 +6,15 @@
 # every file is scanned with `strings -a`.
 #
 # Usage: check-paths.sh [--strict] ARTIFACT...
-#   --strict  every finding is an error (used by `make ci`)
+#   --strict  every finding is an error and every listed artifact must exist
+#             (used by `make ci`)
 #   default   findings in debug artifacts are warnings; findings in release
-#             APKs (*release*.apk) are always errors.
+#             APKs (*release*.apk) are always errors; missing artifacts are
+#             skipped.
+#
+# A match of $HOME is always a finding. A match of the user name (whole word)
+# is a finding unless check-paths.allow (or $CHECK_PATHS_ALLOW) lists that
+# exact string for that user, artifact and archive entry: see the file header.
 set -euo pipefail
 
 strict=0
@@ -23,6 +29,30 @@ if [[ -z "$home" || "$home" == "/" || -z "$user" ]]; then
   echo "check-paths: cannot determine HOME or user name" >&2
   exit 2
 fi
+
+allow_file="${CHECK_PATHS_ALLOW:-$(dirname "${BASH_SOURCE[0]}")/check-paths.allow}"
+# Allowlist entries for the current user: "artifact-glob<TAB>entry-glob<TAB>string".
+allow=()
+if [[ -f "$allow_file" ]]; then
+  while read -r a_user a_artifact a_entry a_string; do
+    [[ -z "${a_user:-}" || "$a_user" == \#* ]] && continue
+    [[ "$a_user" == "$user" && -n "${a_string:-}" ]] || continue
+    allow+=("$a_artifact"$'\t'"$a_entry"$'\t'"$a_string")
+  done <"$allow_file"
+fi
+
+# allowed ARTIFACT ENTRY STRING: 0 if an allowlist entry exempts STRING.
+allowed() {
+  local e a_artifact a_entry a_string
+  for e in ${allow[@]+"${allow[@]}"}; do
+    IFS=$'\t' read -r a_artifact a_entry a_string <<<"$e"
+    # shellcheck disable=SC2053 # globs on purpose
+    if [[ "$1" == $a_artifact && "$2" == $a_entry && "$3" == "$a_string" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -42,32 +72,59 @@ errors=0
 warnings=0
 checked=0
 for artifact in "$@"; do
-  [[ -f "$artifact" ]] || continue
+  if [[ ! -f "$artifact" ]]; then
+    if [[ $strict -eq 1 ]]; then
+      echo "check-paths: error: $artifact not found" >&2
+      errors=$((errors + 1))
+    fi
+    continue
+  fi
   checked=$((checked + 1))
+  name="$(basename "$artifact")"
   work="$tmp/$checked"
   unpack "$artifact" "$work"
-  hits="$(find "$work" -type f -print0 |
-    xargs -0 -r -n 50 sh -c 'h=$1; u=$2; shift 2; for f; do
-        if strings -a "$f" | grep -q -F -e "$h" || strings -a "$f" | grep -q -w -F -e "$u"; then echo "$f"; fi
-      done' check "$home" "$user" |
-    sort -u | sed "s|^$work/||")" || true
-  [[ -z "$hits" ]] && { echo "check-paths: clean   $(basename "$artifact")"; continue; }
+
+  findings=""
+  exempted=0
+  while IFS= read -r -d '' file; do
+    rel="${file#"$work"/}"
+    # Candidate strings: anything containing HOME or the user name.
+    while IFS= read -r s; do
+      if [[ "$s" == *"$home"* ]]; then
+        findings+="    $rel: ${s:0:160}"$'\n'
+      elif grep -q -w -F -e "$user" <<<"$s"; then
+        if allowed "$name" "$rel" "$s"; then
+          exempted=$((exempted + 1))
+        else
+          findings+="    $rel: ${s:0:160}"$'\n'
+        fi
+      fi
+    done < <(strings -a "$file" | grep -F -e "$home" -e "$user" || true)
+  done < <(find "$work" -type f -print0 | sort -z)
+
+  note=""
+  [[ $exempted -gt 0 ]] && note=" ($exempted allowlisted match(es), see $(basename "$allow_file"))"
+  if [[ -z "$findings" ]]; then
+    echo "check-paths: clean   $name$note"
+    continue
+  fi
 
   severity=warning
-  if [[ $strict -eq 1 || "$(basename "$artifact")" == *release*.apk ]]; then
+  if [[ $strict -eq 1 || "$name" == *release*.apk ]]; then
     severity=error
   fi
-  echo "check-paths: $severity: $(basename "$artifact") embeds the home directory or user name in:" >&2
-  sed 's/^/    /' <<<"$hits" >&2
+  echo "check-paths: $severity: $name embeds the home directory or user name$note:" >&2
+  # At most 20 lines per artifact, so a real leak does not flood the log.
+  head -n 20 <<<"${findings%$'\n'}" >&2
   if [[ $severity == error ]]; then errors=$((errors + 1)); else warnings=$((warnings + 1)); fi
 done
 
-if [[ $checked -eq 0 ]]; then
+if [[ $checked -eq 0 && $errors -eq 0 ]]; then
   echo "check-paths: no artifacts to check" >&2
   exit 1
 fi
 if [[ $errors -gt 0 ]]; then
-  echo "check-paths: FAILED ($errors artifact(s) leak local paths)" >&2
+  echo "check-paths: FAILED ($errors artifact(s) leak local paths or are missing)" >&2
   exit 1
 fi
 if [[ $warnings -gt 0 ]]; then

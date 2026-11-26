@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Thin CI over the Makefile (ADR-016, ADR-020, ADR-022). This file only
+# prepares the toolchain; every test, build and check runs inside `make ci`,
+# exactly as on a developer machine. A new check goes into `make ci`, not here.
+# No secrets, no third-party services, no build scans. Actions are pinned to
+# full commit SHAs (resolved with `gh api`), the tag is in the comment.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Superseded runs on branches and PRs are cancelled; every commit on main
+  # keeps its own result.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  ci:
+    # A fixed image instead of ubuntu-latest, which is moving from 24.04 to
+    # 26.04 during November 2026: the preinstalled toolchain (SDK, JDK, tools)
+    # changes only when this label is changed on purpose.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go (version from engine/go.mod)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Disable Go telemetry
+        run: go telemetry off
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            android/gradle/libs.versions.toml
+            android/gradle/verification-metadata.xml
+            android/gradle/wrapper/gradle-wrapper.properties
+            android/**/*.gradle.kts
+
+      - name: Validate the Gradle wrapper
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      # ANDROID_HOME is set by the runner image (/usr/local/lib/android/sdk)
+      # and the Makefile reads it from the environment (`?=`). The NDK path is
+      # derived from NDK_VERSION in the Makefile, so the image's
+      # ANDROID_NDK_HOME (another NDK) is ignored.
+      - name: Install Android SDK packages
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-37.2" "build-tools;37.0.0" "ndk;30.0.16248370"
+
+      - name: Install rsync if missing
+        run: |
+          if ! command -v rsync >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends rsync
+          fi
+
+      - name: make ci
+        run: make ci
+
+      - name: Upload unsigned release APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-release-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7

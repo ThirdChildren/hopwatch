@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Configuration for `make lint-workflows` (actionlint v1.7.12).
+self-hosted-runner:
+  labels:
+    # GitHub-hosted label (actions/runner-images, Ubuntu 26.04) that
+    # actionlint v1.7.12 predates. Not a self-hosted runner.
+    - ubuntu-26.04

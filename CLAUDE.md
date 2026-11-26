@@ -81,7 +81,7 @@ hopwatch/
 
 ## Comandi
 
-Tenerli allineati qui. Motore Go (P1 di M0) e Android (P2) sono coperti; i dataset arrivano con P4.
+Tenerli allineati qui. Motore Go (P1 di M0), Android (P2) e CI (P3) sono coperti; i dataset arrivano con P4.
 
 ```bash
 # Motore Go (target del Makefile alla radice; `make help` li elenca)
@@ -91,8 +91,13 @@ make engine        # gomobile bind (arm64 + arm + amd64, -androidapi 29, -javapk
                    #   da una copia neutra in ENGINE_STAGE (/tmp/hopwatch-build/engine), ADR-023
                    #   -> android/core/engine/libs/engine.aar (non versionato)
 make check-16k     # ABI arm64-v8a, armeabi-v7a, x86_64 presenti; LOAD a 16 KB solo per i 64 bit
-make check-paths   # $HOME/nome utente in engine.aar e negli APK: avviso (debug), errore (release o CHECK_PATHS_STRICT=1)
-make ci            # test-engine, engine, check-16k, test-android, apk, poi check-paths strict (stessi passi in locale e in CI)
+make check-paths   # $HOME/nome utente in engine.aar e negli APK: avviso (debug), errore (release o CHECK_PATHS_STRICT=1,
+                   #   che esige anche la presenza di engine.aar, app-debug.apk e app-release-unsigned.apk)
+                   #   eccezioni esatte e motivate in scripts/check-paths.allow (mai per $HOME)
+make test-scripts  # autotest di check-paths su archivi sintetici (identità finta, es. utente `runner` della CI)
+make ci            # test-scripts, test-engine, engine, check-16k, test-android, apk, apk-release,
+                   #   poi check-paths strict. Stessi passi in locale e in CI (.github/workflows/ci.yml esegue solo questo)
+make lint-workflows  # actionlint v1.7.12 (in .tools/bin) su .github/workflows; non fa parte di make ci
 cd engine && go test -run=^$ -fuzz=FuzzParseConfig -fuzztime=30s ./internal/engine   # fuzzing della config
 
 # Variabili sovrascrivibili (default tra parentesi). Il Makefile non legge ~/.bashrc.d:
@@ -100,6 +105,10 @@ cd engine && go test -run=^$ -fuzz=FuzzParseConfig -fuzztime=30s ./internal/engi
 #   JAVA17_HOME (JAVA_HOME_17_X64, poi ~/.local/jdks/jdk-17*, poi /usr/lib/jvm/*17*).
 # `make engine` usa JAVA_HOME/PATH del JDK 17 solo per gomobile e fallisce se javac non è il 17.
 make engine ANDROID_HOME=/opt/android-sdk JAVA17_HOME=/opt/jdk-17
+# In CI (ubuntu-26.04) ANDROID_HOME arriva dall'ambiente dell'immagine (/usr/local/lib/android/sdk),
+# JAVA_HOME_17_X64 da setup-java; l'ANDROID_NDK_HOME dell'immagine (altro NDK) viene ignorato.
+# Riprodurre in locale le condizioni della CI:
+#   env -u JAVA17_HOME JAVA_HOME_17_X64=<jdk17> ANDROID_HOME=<sdk> make ci
 
 # Dataset (DB-IP Lite, Natural Earth, PeeringDB IXP) — da creare in P4
 make geodata       # scarica in data/ e copia in android/app/src/main/assets/
@@ -107,6 +116,9 @@ make geodata       # scarica in data/ e copia in android/app/src/main/assets/
 # Android (Gradle con JAVA_HOME=$JAVA17_HOME come in CI; moduli con jvmToolchain(17))
 make test-android  # ./gradlew testDebugUnitTest lint ktlintCheck (serve engine.aar: `make engine`)
 make apk           # make engine, poi :app:assembleDebug -> android/app/build/outputs/apk/debug/app-debug.apk
+make apk-release   # make engine, poi :app:assembleRelease -> .../apk/release/app-release-unsigned.apk
+                   #   senza signingConfig né R8 (ADR-023); fallisce se l'APK risulta firmato.
+                   #   Si distribuisce solo quello della CI (artifact `app-release-unsigned`, 14 giorni)
 make install       # adb install -r dell'APK debug (ANDROID_SERIAL per scegliere il device)
 make test-android GRADLE_FLAGS=--offline            # flag extra per Gradle
 cd android && ./gradlew ktlintFormat                # corregge lo stile Kotlin (.editorconfig)

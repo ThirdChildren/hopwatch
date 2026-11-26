@@ -53,6 +53,8 @@ ENGINE_STAGE       ?= /tmp/hopwatch-build/engine
 # --- Android build ------------------------------------------------------------
 ANDROID_DIR := $(ROOT)/android
 APK_DEBUG   := $(ANDROID_DIR)/app/build/outputs/apk/debug/app-debug.apk
+# Unsigned on purpose (ADR-023): no signingConfig, the user signs it locally.
+APK_RELEASE := $(ANDROID_DIR)/app/build/outputs/apk/release/app-release-unsigned.apk
 ADB         ?= $(ANDROID_HOME)/platform-tools/adb
 # Gradle runs on the same JDK 17 as CI (Temurin 17, ADR-017); the modules also
 # declare jvmToolchain(17). ANDROID_HOME is passed explicitly so that no
@@ -61,8 +63,13 @@ GRADLEW      = cd "$(ANDROID_DIR)" && JAVA_HOME="$(JAVA17_HOME)" ANDROID_HOME="$
                ./gradlew --console=plain
 GRADLE_FLAGS ?=
 
-# Artifacts scanned by check-paths (missing ones are skipped).
-PATH_CHECK_ARTIFACTS = $(ENGINE_AAR) $(wildcard $(ROOT)/android/app/build/outputs/apk/*/*.apk)
+# Artifacts scanned by check-paths: missing ones are skipped, except with
+# CHECK_PATHS_STRICT=1 (make ci), where every one of them must exist.
+PATH_CHECK_ARTIFACTS = $(sort $(ENGINE_AAR) $(APK_DEBUG) $(APK_RELEASE) \
+                         $(wildcard $(ROOT)/android/app/build/outputs/apk/*/*.apk))
+
+# Pinned linter for .github/workflows (not part of make ci).
+ACTIONLINT_VERSION := v1.7.12
 
 .PHONY: help
 help: ## Show this help
@@ -131,6 +138,18 @@ apk: engine ## Build the engine, then the debug APK (android/app/build/outputs/a
 	$(GRADLEW) $(GRADLE_FLAGS) :app:assembleDebug
 	@echo "apk: $(APK_DEBUG)"
 
+.PHONY: apk-release
+apk-release: engine ## Build the engine, then the unsigned release APK (no signingConfig, minify off; ADR-023)
+	$(GRADLEW) $(GRADLE_FLAGS) :app:assembleRelease
+	@test -f "$(APK_RELEASE)" || { echo "apk-release: $(APK_RELEASE) not found" >&2; exit 1; }
+	@# AGP names the output *-unsigned.apk only without a signingConfig; also
+	@# reject a v1 (META-INF) or v2+ (APK Signing Block) signature.
+	@if unzip -Z1 "$(APK_RELEASE)" | grep -E -q '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$$' || \
+	   LC_ALL=C grep -a -q -F 'APK Sig Block 42' "$(APK_RELEASE)"; then \
+	  echo "apk-release: $(APK_RELEASE) is signed; release builds must stay unsigned (ADR-023)" >&2; exit 1; \
+	fi
+	@echo "apk-release: $(APK_RELEASE) (unsigned, $$(du -h "$(APK_RELEASE)" | cut -f1))"
+
 .PHONY: install
 install: ## Install the debug APK with adb (set ANDROID_SERIAL to pick a device)
 	@test -f "$(APK_DEBUG)" || { echo "install: $(APK_DEBUG) not found, run 'make apk'" >&2; exit 1; }
@@ -140,11 +159,24 @@ install: ## Install the debug APK with adb (set ANDROID_SERIAL to pick a device)
 check-paths: ## Scan engine.aar and APKs for $$HOME / user name (warning for debug, error for release)
 	"$(ROOT)/scripts/check-paths.sh" $(if $(filter 1,$(CHECK_PATHS_STRICT)),--strict) $(PATH_CHECK_ARTIFACTS)
 
-# Same steps locally and in CI (ADR-016, ADR-020).
-CI_STEPS := test-engine engine check-16k test-android apk
+.PHONY: test-scripts
+test-scripts: ## Self-test of scripts/check-paths.sh on synthetic archives
+	"$(ROOT)/scripts/test-check-paths.sh"
+
+.PHONY: lint-workflows
+lint-workflows: ## Lint .github/workflows with actionlint (pinned, installed into .tools/bin)
+	@if ! "$(TOOLS_BIN)/actionlint" -version 2>/dev/null | head -n 1 | grep -q -x -F '$(ACTIONLINT_VERSION)'; then \
+	  GOBIN="$(TOOLS_BIN)" $(GO) install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION); \
+	fi
+	cd "$(ROOT)" && "$(TOOLS_BIN)/actionlint"
+
+# Same steps locally and in CI (ADR-016, ADR-020). check-paths runs last, in
+# strict mode, over engine.aar and both APKs.
+CI_STEPS := test-scripts test-engine engine check-16k test-android apk apk-release
 
 .PHONY: ci
 ci: ## Everything CI runs; path leaks are errors here
+	@echo "ci: ANDROID_HOME=$(ANDROID_HOME) NDK=$(NDK_VERSION) JAVA17_HOME=$(JAVA17_HOME) $$($(GO) version)"
 	@for step in $(CI_STEPS); do $(MAKE) --no-print-directory $$step || exit 1; done
 	@$(MAKE) --no-print-directory check-paths CHECK_PATHS_STRICT=1
 
