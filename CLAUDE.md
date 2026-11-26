@@ -81,17 +81,27 @@ hopwatch/
 
 ## Comandi
 
-Da creare in M0, tenerli allineati qui.
+Tenerli allineati qui. Il motore Go è già coperto (P1 di M0); dataset e Android arrivano con P2–P4.
 
 ```bash
-# Motore Go
-cd engine && go vet ./... && go test ./...
-make engine        # gomobile bind -target=android/arm64,android/amd64 -androidapi 29 -o android/core/engine/libs/engine.aar ./engine/mobile
+# Motore Go (target del Makefile alla radice; `make help` li elenca)
+make test-engine   # gofmt -l vuoto, go mod tidy -diff, go vet ./..., go test -race ./...
+make engine-tools  # gomobile e gobind in .tools/bin, alla versione di golang.org/x/mobile in engine/go.mod
+make engine        # gomobile bind (arm64 + amd64, -androidapi 29, -javapkg dev.hopwatch.engine, 16 KB)
+                   #   -> android/core/engine/libs/engine.aar (non versionato)
+make check-16k     # tutti i LOAD di jni/{arm64-v8a,x86_64}/libgojni.so allineati a 16 KB (llvm-readelf dell'NDK)
+cd engine && go test -run=^$ -fuzz=FuzzParseConfig -fuzztime=30s ./internal/engine   # fuzzing della config
 
-# Dataset (DB-IP Lite, Natural Earth, PeeringDB IXP)
+# Variabili sovrascrivibili (default tra parentesi). Il Makefile non legge ~/.bashrc.d:
+#   ANDROID_HOME ($HOME/Android/Sdk), NDK_VERSION (30.0.16248370, NDK in $ANDROID_HOME/ndk/<versione>),
+#   JAVA17_HOME (JAVA_HOME_17_X64, poi ~/.local/jdks/jdk-17*, poi /usr/lib/jvm/*17*).
+# `make engine` usa JAVA_HOME/PATH del JDK 17 solo per gomobile e fallisce se javac non è il 17.
+make engine ANDROID_HOME=/opt/android-sdk JAVA17_HOME=/opt/jdk-17
+
+# Dataset (DB-IP Lite, Natural Earth, PeeringDB IXP) — da creare in P4
 make geodata       # scarica in data/ e copia in android/app/src/main/assets/
 
-# Android
+# Android — da creare in P2
 cd android && ./gradlew assembleDebug
 cd android && ./gradlew testDebugUnitTest lint
 cd android && ./gradlew connectedDebugAndroidTest   # serve un device/emulatore

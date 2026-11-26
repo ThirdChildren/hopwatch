@@ -61,6 +61,9 @@ Aggiungere funzioni o campi è compatibile e non incrementa `N`; rinominare, rim
 - `OnEvents` va gestito senza lavoro pesante sul thread chiamante (accodare e basta).
 - `OnNetworkChanged` chiude tutte le connessioni upstream (RST verso le app TCP, chiusura delle associazioni UDP).
 - Kotlin chiama `Start`, `Stop` e `Stats` da `Dispatchers.IO`, mai dal main thread.
+- A motore fermo: `Stop` ritorna `nil`, `IsRunning` `false`, `OnNetworkChanged` è un no-op che ritorna `nil`, `Stats` restituisce lo schema completo con tutti i contatori a zero.
+- `Start` ritorna errore anche con `tunFd < 0` (nulla da chiudere) e con `Controller` o `EventSink` nil (con `tunFd` valido lo chiude comunque). Lato Java ogni `error` diventa un'eccezione (`throws Exception`).
+- Fino a P5 di M0 `Start` è uno stub: valida gli argomenti, chiude il fd e ritorna un errore che contiene `not implemented`.
 
 ## `Stats()` (da `api.1`)
 
@@ -74,6 +77,14 @@ Le milestone successive aggiungono campi (ad esempio pps/bps), senza rimuovere q
 ## Config (`configJSON`)
 
 In `api.1` (M0) si usano solo `mtu`, `logLevel` e `batchIntervalMs`; le chiavi sconosciute vengono ignorate. In M0 non c'è DNS fittizio (ADR-013).
+
+| Chiave | Default | Valori ammessi in `api.1` |
+|---|---|---|
+| `mtu` | 1500 | intero in [1280, 9000] |
+| `logLevel` | `warn` | `debug`, `info`, `warn`, `error` (maiuscole/minuscole indifferenti) |
+| `batchIntervalMs` | 500 | intero in [50, 10000] |
+
+Stringa vuota, `{}` e `null` equivalgono alla configurazione di default; una chiave assente o `null` prende il default. Un valore fuori intervallo, di tipo sbagliato o un JSON malformato fanno fallire `Start`. Dimensione massima di `configJSON`: 64 KiB. I messaggi d'errore non riportano i valori ricevuti.
 
 ```json
 {
