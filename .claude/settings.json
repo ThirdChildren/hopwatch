@@ -1,0 +1,36 @@
+{
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
+  "permissions": {
+    "allow": [
+      "Bash(go build:*)",
+      "Bash(go test:*)",
+      "Bash(go vet:*)",
+      "Bash(go mod tidy:*)",
+      "Bash(go list:*)",
+      "Bash(gofmt:*)",
+      "Bash(gomobile bind:*)",
+      "Bash(make engine)",
+      "Bash(make geodata)",
+      "Bash(make test)",
+      "Bash(./gradlew assembleDebug:*)",
+      "Bash(./gradlew testDebugUnitTest:*)",
+      "Bash(./gradlew lint:*)",
+      "Bash(./gradlew ktlintCheck:*)",
+      "Bash(./gradlew :app:dependencies:*)",
+      "Bash(git status)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)"
+    ],
+    "deny": [
+      "Read(./**/*.keystore)",
+      "Read(./**/*.jks)",
+      "Read(./**/keystore.properties)",
+      "Read(./**/wg*.conf)",
+      "Read(~/.android-keys/**)",
+      "Edit(~/.android-keys/**)"
+    ]
+  }
+}

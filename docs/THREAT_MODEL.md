@@ -1,0 +1,47 @@
+# Limiti e modello di minaccia
+
+## Cosa protegge HopWatch
+HopWatch è uno strumento di **visibilità**: ti fa vedere cosa fanno le app sul tuo telefono, così puoi decidere (revocare permessi, cambiare impostazioni, disinstallare). Non è un antivirus né un anonimizzatore.
+
+### Minacce che aiuta a scoprire
+- App che contattano tracker, SDK pubblicitari o analytics, soprattutto in background.
+- App che inviano dati subito dopo aver letto la posizione (con Shizuku).
+- **Esposizione dell'IP**, e quindi della posizione approssimativa, nelle chiamate peer-to-peer.
+- Cambi di comportamento dopo un aggiornamento.
+- Server in giurisdizioni inattese.
+
+### Minacce che NON copre
+- Contenuto dei messaggi o delle chiamate (cifrati end-to-end).
+- Malware con privilegi di sistema o exploit del kernel o del baseband.
+- Sorveglianza dell'operatore mobile tramite la rete cellulare.
+
+## Cosa l'app NON può vedere (da mostrare nella UI, sezione "Cosa non vedo")
+
+| Cosa | Perché |
+|---|---|
+| Contenuto dei messaggi WhatsApp/Telegram/Signal | Cifratura end-to-end e trasporto cifrato con pinning |
+| Chiamate e SMS dell'operatore (anche VoLTE/VoWiFi) | Viaggiano su reti IMS separate, fuori dalla VPN delle app |
+| Posizione che l'operatore ricava dalle celle | Avviene nella rete radio, non nel traffico IP del telefono |
+| Connectivity check di GrapheneOS | Sono l'unica connessione di default dell'OS che non passa dalla VPN (servono a verificare ogni rete sottostante) |
+| Traffico di altri profili utente | Ogni profilo ha la sua VPN: serve un'istanza dell'app per profilo |
+| Traffico prima che la VPN parta all'avvio | Va attivato "VPN sempre attiva" + "Blocca connessioni senza VPN" |
+| Query DNS con Private DNS in modalità "nome host" | Sono cifrate (DoT): si vede solo il resolver |
+| Nome del sito con ECH | Il ClientHello è cifrato: ripiego sulla cache DNS, se disponibile |
+| Traffico delle app escluse dalla VPN | Per scelta dell'utente |
+
+## Rischi introdotti dall'app stessa
+
+| Rischio | Mitigazione |
+|---|---|
+| Il DB è una cronologia completa delle connessioni | Storage interno, `allowBackup=false`, retention, export esplicito, nessun ContentProvider esportato |
+| L'app vede tutto il traffico: un bug può romperlo o farlo trapelare | Forwarding semplice e testato, crash → stop pulito + notifica, revisione `privacy-reviewer` |
+| Le sonde attive rivelano le destinazioni a terzi | Disattivate di default; vietate con l'upstream WireGuard salvo opt-in; rate limit |
+| Le tile mappa online rivelano dove guardi | Basemap offline di default; online solo con opt-in |
+| La CA del MITM, se compromessa, permette l'intercettazione | Funzione opzionale, chiave generata sul dispositivo e mai esportata, rimozione guidata, avviso |
+| Le chiavi WireGuard | Cifrate con Android Keystore |
+| Supply chain (dipendenze) | Lista minima, niente SDK proprietari, verifica delle licenze, dipendenze bloccate (lockfile, `go.sum`) |
+
+## Note legali
+- L'app è pensata per analizzare il **proprio** dispositivo. Intercettare il traffico di altri senza consenso può essere illegale.
+- I dataset hanno licenze con obbligo di attribuzione (vedi `DATA_SOURCES.md`).
+- Questo documento non è una consulenza legale.

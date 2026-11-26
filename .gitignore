@@ -1,0 +1,44 @@
+# Claude Code local settings (personal, never committed)
+/.claude/settings.local.json
+
+# Build output
+**/build/
+.gradle/
+.kotlin/
+local.properties
+.idea/
+*.iml
+/.tools/
+.externalNativeBuild/
+.cxx/
+captures/
+
+# Generated engine artifacts
+/android/core/engine/libs/
+/android/engine-repo/
+
+# Datasets (downloaded by `make geodata`, never committed)
+/data/cache/
+/android/app/src/main/assets/geo/
+*.mmdb
+*.mmdb.gz
+
+# Signing material and secrets
+*.jks
+*.keystore
+keystore.properties
+wg*.conf
+
+# Packages
+*.apk
+*.aab
+
+# Captures (test fixtures are allowed)
+*.pcap
+*.pcapng
+!/engine/testdata/*.pcap
+!/engine/testdata/*.pcapng
+
+# OS / editor
+.DS_Store
+*.swp

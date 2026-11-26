@@ -1,0 +1,37 @@
+# Integrazione con GrapheneOS
+
+Target: **Pixel con GrapheneOS**, senza Google Play in sandbox (per ora), senza SIM (per ora). In futuro: telefono principale, SIM, profilo separato con WhatsApp e Telegram.
+
+## Comportamenti di GrapheneOS da conoscere
+
+- **Permesso Rete per app**: GrapheneOS permette di revocare l'accesso alla rete alle singole app (concesso di default per compatibilità). È più forte di un firewall basato su VPN: blocca anche l'accesso indiretto tramite API di sistema. → HopWatch **suggerisce** quando revocarlo, non cerca di sostituirlo.
+- **Permesso Sensori**: lo stesso meccanismo per accelerometro, giroscopio, ecc. Non è osservabile dal traffico, ma può essere citato nei consigli.
+- **Connessioni di default dell'OS**: documentate su https://grapheneos.org/faq#default-connections (aggiornamenti, app store, ora di rete, proxy SUPL/PSDS, connectivity check). Tutte passano dalla VPN **tranne i connectivity check**. → HopWatch le etichetta come "Sistema GrapheneOS" con una lista curata in `assets/grapheneos_domains.json` (con la fonte e la data di verifica; ricontrollarla quando cambia l'OS).
+- **Connectivity check configurabili**: server GrapheneOS (default), server Google standard o disattivati, in Impostazioni → Rete e Internet.
+- **Vanadium** (browser di sistema) fa connessioni proprie documentate nella stessa pagina.
+- **Profili utente**: VPN separata per ogni profilo. Le impostazioni "VPN sempre attiva" e "Blocca connessioni senza VPN" sono per profilo.
+- **Google Play in sandbox** (se installato in un profilo): app normali con UID propri (`com.google.android.gms`, `com.android.vending`, `com.google.android.gsf`). HopWatch le raggruppa sotto "Google Play (sandbox)".
+- **Debug wireless** disponibile → Shizuku utilizzabile senza root (va riavviato dopo ogni reboot).
+- **Niente root**: l'app non deve mai richiederlo né suggerirlo (romperebbe il verified boot).
+
+## Funzionalità specifiche (F13)
+
+1. **Checklist di configurazione** (Impostazioni → "Configura GrapheneOS"):
+   - VPN sempre attiva per HopWatch nel profilo corrente? (rilevamento: `VpnService.isAlwaysOn()` API 29+)
+   - Blocco delle connessioni senza VPN? (`VpnService.isLockdownEnabled()` API 29+)
+   - Private DNS: rilevare la modalità e spiegarne l'effetto sulla visibilità del DNS.
+   - Accesso all'utilizzo (UsageStats) concesso?
+   - Shizuku disponibile? (opzionale)
+2. **Suggerimenti sul permesso Rete**:
+   - app che non hanno mai fatto traffico utile ma contattano solo tracker → "Considera di revocare Rete";
+   - app installata da poco che si connette subito in background;
+   - azione: deep link a `Settings.ACTION_APPLICATION_DETAILS_SETTINGS` per il package.
+3. **Riconoscimento del traffico di sistema GrapheneOS** con una spiegazione ("aggiornamento OS", "ora di rete", "proxy SUPL per GPS").
+4. **Avviso profili**: banner "Stai monitorando solo il profilo *X*. Per WhatsApp nel profilo *Y* installa e avvia HopWatch anche lì."
+5. **Prima e dopo la SIM**: lo snapshot di riferimento (scheda 11) suggerisce di catturarne uno *prima* di inserire la SIM e di installare la messaggistica, per confrontarli dopo.
+
+## Con la SIM (futuro)
+- Il traffico dati mobile passa dalla VPN come il Wi-Fi → visibile.
+- Chiamate, SMS e VoLTE dell'operatore **non** sono visibili (vedi `THREAT_MODEL.md`).
+- Il SUPL dell'operatore può essere configurato dalla SIM: GrapheneOS offre opzioni per gestirlo. Mostrarlo se rilevato.
+- L'app deve gestire bene i passaggi Wi-Fi ↔ mobile (`OnNetworkChanged`).

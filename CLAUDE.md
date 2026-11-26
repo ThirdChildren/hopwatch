@@ -1,0 +1,177 @@
+# CLAUDE.md — HopWatch
+
+HopWatch è un'app Android (APK, sideload) che **monitora tutte le connessioni di rete del telefono**, le attribuisce all'app che le ha aperte, le geolocalizza e le disegna su una **mappa del mondo con percorsi e hop**. Il target principale è un **Pixel con GrapheneOS**, senza Google Play Services.
+
+L'app analizza i **metadati** (chi, verso dove, quando, quanto). Non legge i contenuti cifrati: WhatsApp, Telegram e simili restano opachi, ed è giusto così. Il valore sta nell'interpretazione dei metadati (vedi `docs/PRD.md`).
+
+> Nome provvisorio: "HopWatch". Package: `dev.hopwatch`. Rinominabile.
+
+---
+
+## Regole d'oro (non negoziabili)
+
+1. **Nessun dato lascia il telefono.** Niente telemetria, analytics, crash reporting remoto. Le uniche connessioni dell'app sono:
+   - quelle inoltrate per conto delle altre app;
+   - le sonde di misura avviate dall'utente o abilitate esplicitamente (RTT, traceroute);
+   - l'aggiornamento dei database GeoIP, solo su azione esplicita dell'utente.
+2. **Zero dipendenze Google proprietarie**: niente Play Services, Firebase, Crashlytics, ML Kit, Google Maps SDK. AndroidX/Jetpack va bene (open source, nessuna rete).
+3. **Privacy by default**: tutto ciò che genera traffico extra o è invasivo parte **disattivato** (traceroute attivo, tile mappa online, MITM).
+4. **Mai far trapelare traffico fuori dalla VPN upstream**: se l'upstream WireGuard è attivo, le sonde dirette sono disabilitate, perché rivelerebbero le destinazioni all'operatore. Vedi `docs/features/10-upstream-wireguard.md`.
+5. **Onestà sui limiti**: la UI deve dire chiaramente cosa *non* può vedere (VoLTE/SMS, posizione dalle celle, connectivity check di GrapheneOS, altri profili). Vedi `docs/THREAT_MODEL.md`.
+6. **I dati catturati sono sensibili** (equivalgono a una cronologia di navigazione): solo storage interno dell'app, retention configurabile, export solo su azione dell'utente.
+7. **Prestazioni e batteria**: niente JNI per singolo pacchetto; eventi a batch dal motore Go. Niente I/O sul main thread.
+
+---
+
+## Stack
+
+| Livello | Tecnologia | Note |
+|---|---|---|
+| Motore di rete | **Go** + **gVisor netstack** | stack TCP/IP userspace, forwarder TCP/UDP |
+| VPN upstream | **wireguard-go** (`tun/netstack`) | inoltro opzionale al provider VPN dell'utente |
+| Bridge | **gomobile bind** → `engine.aar` | API in `docs/ENGINE_API.md` |
+| App | **Kotlin**, **Jetpack Compose**, Material 3 | minSdk 29, target = ultima stabile |
+| Persistenza | **Room** (SQLite) | schema in `docs/DATA_MODEL.md` |
+| Async | Coroutines + Flow | |
+| DI | Hilt | |
+| Mappa | **MapLibre Native Android** | basemap offline Natural Earth; tile online opt-in |
+| GeoIP | **DB-IP Lite** (MMDB, CC BY 4.0) | country + ASN nell'APK, city opzionale |
+| Permessi avanzati | **Shizuku** (opzionale) | AppOps per correlare l'accesso alla posizione |
+
+Le motivazioni sono in `docs/DECISIONS.md`.
+
+---
+
+## Struttura del repository (target)
+
+```
+hopwatch/
+├── CLAUDE.md
+├── Makefile                 # engine, geodata, apk, test
+├── engine/                  # Go
+│   ├── go.mod
+│   ├── mobile/              # UNICO package esposto a gomobile (API pubblica)
+│   └── internal/
+│       ├── engine/          # ciclo di vita, config, stats, errori (orchestrazione)
+│       ├── tun/             # link endpoint fdbased sul fd del TUN
+│       ├── stack/           # setup gVisor netstack, forwarder TCP/UDP
+│       ├── flow/            # tracker dei flussi (5-tuple), contatori, eventi
+│       ├── dns/             # parsing, cache IP→nome, resolver upstream
+│       ├── sniff/           # TLS ClientHello SNI, QUIC Initial SNI, STUN
+│       ├── geo/             # lettura MMDB (country, city, asn), IXP
+│       ├── probe/           # RTT passivo/attivo, traceroute (UDP+IP_RECVERR)
+│       ├── upstream/        # dialer diretto (protect) e WireGuard
+│       ├── detect/          # rilevatori (es. IP esposto nelle chiamate)
+│       └── pcap/            # writer PCAP/PCAPNG opzionale
+├── android/
+│   ├── settings.gradle.kts
+│   ├── app/                 # Activity, navigazione, VpnService, notifiche
+│   ├── core/engine/         # wrapper Kotlin dell'aar Go
+│   ├── core/data/           # Room, repository, retention
+│   ├── core/model/          # modelli di dominio
+│   ├── feature/connections/ # lista connessioni, dettaglio, filtri
+│   ├── feature/map/         # mappa mondo, archi, hop, plausibilità
+│   ├── feature/insights/    # anomalie, diff aggiornamenti, aziende, giurisdizioni
+│   └── feature/settings/
+├── data/                    # script per scaricare/convertire i dataset (non committare i DB)
+└── docs/
+```
+
+---
+
+## Comandi
+
+Da creare in M0, tenerli allineati qui.
+
+```bash
+# Motore Go
+cd engine && go vet ./... && go test ./...
+make engine        # gomobile bind -target=android/arm64,android/amd64 -androidapi 29 -o android/core/engine/libs/engine.aar ./engine/mobile
+
+# Dataset (DB-IP Lite, Natural Earth, PeeringDB IXP)
+make geodata       # scarica in data/ e copia in android/app/src/main/assets/
+
+# Android
+cd android && ./gradlew assembleDebug
+cd android && ./gradlew testDebugUnitTest lint
+cd android && ./gradlew connectedDebugAndroidTest   # serve un device/emulatore
+
+# Install sul Pixel (debug wireless)
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+---
+
+## Gotcha tecnici (leggili prima di scrivere codice di rete)
+
+- **gVisor da Go module**: usare il branch `go` (`go get gvisor.dev/gvisor@go`). Il branch master non è un modulo Go compilabile.
+- **Loop di routing**: ogni socket in uscita creato dal motore va **protetto** con `VpnService.protect(fd)` tramite callback verso Kotlin. Lo stesso vale per il socket UDP di wireguard-go e per le sonde.
+- **Attribuzione all'app**: `ConnectivityManager.getConnectionOwnerUid()` (API 29+) è chiamabile **solo dalla VPN attiva**. Usa la 5-tupla vista dall'app (IP/porta sorgente nel TUN). Mettere in cache il risultato per flusso.
+- **DNS**: le query passano da `netd`, quindi l'UID non è affidabile sui pacchetti UDP/53. Attribuire i nomi tramite cache IP→nome e correlazione con il flusso successivo.
+- **Private DNS (DoT)** in modalità "nome host" nasconde le query: si vede solo l'SNI del resolver. Rilevarlo e spiegarlo all'utente.
+- **ECH** (Encrypted Client Hello) nasconde l'SNI: ripiegare sulla cache DNS.
+- **SNI senza bloccare**: aprire subito la connessione upstream e leggere il ClientHello mentre si inoltrano i dati. Mai aspettare il primo byte del client (protocolli in cui parla prima il server).
+- **QUIC**: l'SNI sta nell'Initial cifrato con chiavi derivate dal DCID (RFC 9001), decifrabile senza segreti.
+- **Una VPN per profilo**: ogni profilo utente Android ha la sua VPN. L'app va installata e avviata in ciascun profilo da monitorare.
+- **Connectivity check di GrapheneOS**: sono l'unica connessione di default dell'OS che **non** passa dalla VPN. Non le vedremo mai; dirlo nella UI.
+- **Traceroute senza root**: UDP con `IP_TTL` crescente e `IP_RECVERR` + `MSG_ERRQUEUE` (come `tracepath`). Da validare sul Pixel.
+- **Foreground service**: con target ≥ 34 va dichiarato il tipo. Verificare `systemExempted` (ammesso per app VPN) vs `specialUse`.
+- **gomobile**: supporta solo tipi semplici. Per gli eventi passare `[]byte` (protobuf o JSON) a batch, non struct o slice.
+
+---
+
+## Funzionalità e documentazione
+
+Prima di implementare una funzionalità **leggi la sua scheda** in `docs/features/`. Se il design cambia, **aggiorna la scheda e `docs/DECISIONS.md`** nello stesso commit.
+
+| # | Funzionalità | Scheda |
+|---|---|---|
+| 01 | Cattura, attribuzione all'app, DNS/SNI/QUIC, export PCAP | `docs/features/01-cattura-e-attribuzione.md` |
+| 02 | GeoIP, ASN, verifica di plausibilità con la velocità della luce | `docs/features/02-geo-e-plausibilita.md` |
+| 03 | **Mappa del mondo**: destinazioni, archi, hop, IXP, timeline | `docs/features/03-mappa-mondo-e-hop.md` |
+| 04 | Rilevatore di IP esposto nelle chiamate (WhatsApp/Telegram/Signal) | `docs/features/04-ip-esposto-chiamate.md` |
+| 05 | Comportamento normale per app e anomalie | `docs/features/05-baseline-anomalie.md` |
+| 06 | Diff dei domini dopo gli aggiornamenti delle app | `docs/features/06-diff-aggiornamenti.md` |
+| 07 | Aziende, tracker e giurisdizioni | `docs/features/07-aziende-tracker-giurisdizioni.md` |
+| 08 | Correlazione permessi↔traffico (Shizuku) | `docs/features/08-correlazione-permessi.md` |
+| 09 | "Cosa vede l'operatore": inferenza dai metadati | `docs/features/09-vista-operatore.md` |
+| 10 | Upstream WireGuard | `docs/features/10-upstream-wireguard.md` |
+| 11 | Snapshot di riferimento ("telefono pulito") e confronto | `docs/features/11-snapshot-riferimento.md` |
+| 12 | MITM opzionale (disattivato di default) | `docs/features/12-mitm-opzionale.md` |
+| — | Integrazione GrapheneOS | `docs/GRAPHENEOS.md` |
+
+Altri documenti: `docs/PRD.md` (visione e requisiti), `docs/ARCHITECTURE.md`, `docs/ENGINE_API.md`, `docs/DATA_MODEL.md`, `docs/ROADMAP.md`, `docs/THREAT_MODEL.md`, `docs/TESTING.md`, `docs/DATA_SOURCES.md`, `docs/DECISIONS.md`.
+
+---
+
+## Agenti (`.claude/agents/`)
+
+| Agente | Quando usarlo |
+|---|---|
+| `architect` | pianificare una funzionalità che tocca Go e Kotlin, cambiare API o schema, scrivere ADR |
+| `go-engine` | tutto in `engine/`: netstack, forwarder, DNS/SNI/QUIC, flussi, sonde, WireGuard, API gomobile |
+| `android-app` | tutto in `android/` tranne la mappa: VpnService, servizi, Room, Compose, profili, Shizuku |
+| `geo-map` | GeoIP/ASN/IXP, plausibilità RTT, traceroute lato dati, **mappa MapLibre** |
+| `traffic-intel` | rilevatori e analisi: chiamate, comportamento normale e anomalie, diff aggiornamenti, aziende e tracker, vista operatore |
+| `privacy-reviewer` | **revisione obbligatoria** prima di chiudere ogni milestone o PR che tocca rete, permessi, storage o dipendenze |
+| `test-engineer` | test Go/Kotlin, fixture PCAP, verifica con Wireshark, prestazioni e batteria |
+
+Flusso tipico: `architect` (piano) → `go-engine` / `android-app` / `geo-map` / `traffic-intel` (implementazione) → `test-engineer` → `privacy-reviewer`.
+
+---
+
+## Convenzioni
+
+- **Lingua**: `README.md` e ogni nuova documentazione rivolta all'esterno sono in **inglese**. `docs/`, `CLAUDE.md` e `.claude/agents/` sono versionati e possono restare in italiano (ADR-021). Solo `.claude/settings.local.json` resta fuori dal repository. Stringhe UI in **italiano** (`values/strings.xml`, predisporre `values-en`). Identificatori, commenti nel codice e commit in **inglese**.
+- **Go**: `gofmt`, `go vet`, errori con wrapping (`fmt.Errorf("...: %w", err)`), niente `panic` nel percorso dei pacchetti, `context` per la cancellazione. Il package `mobile/` contiene solo glue: la logica sta in `internal/`.
+- **Kotlin**: ktlint, architettura UDF (ViewModel + `StateFlow` + Compose), niente logica nei composable.
+- **Commit**: messaggi **brevi**, sempre in **inglese**, Conventional Commits (`feat(engine): ...`, `fix(map): ...`). **Mai** trailer `Co-Authored-By` né altre attribuzioni a Claude, nemmeno nelle PR.
+- **Licenze**: il progetto sarà GPL-3.0 (compatibile con riuso/ispirazione da PCAPdroid/NetGuard). **Non copiare codice** da progetti con licenza incompatibile. Attribuzioni dei dataset in `docs/DATA_SOURCES.md` e nella schermata "Informazioni".
+
+## Definition of Done
+
+- [ ] Test unitari per la logica nuova (Go e/o Kotlin), CI verde.
+- [ ] Verificato su Pixel/GrapheneOS reale o, in mancanza, emulatore API 34+, annotando cosa non è stato verificato.
+- [ ] Scheda funzionalità aggiornata, voce in `docs/DECISIONS.md` se c'è stata una scelta di design.
+- [ ] `privacy-reviewer` eseguito, nessun finding bloccante aperto.
+- [ ] Stringhe UI in `strings.xml`, nessun testo hardcoded.
