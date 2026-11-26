@@ -36,12 +36,22 @@ endif
 
 # --- Engine build ------------------------------------------------------------
 ENGINE_ANDROID_API := 29
-ENGINE_TARGETS     := android/arm64,android/amd64
-ENGINE_ABIS        := arm64-v8a x86_64
+ENGINE_TARGETS     := android/arm64,android/arm,android/amd64
+ENGINE_ABIS        := arm64-v8a armeabi-v7a x86_64
+# 16 KB alignment is required only for 64-bit ABIs (32-bit devices use 4 KB pages).
+ENGINE_ABIS_64     := arm64-v8a x86_64
 ENGINE_JAVAPKG     := dev.hopwatch.engine
 ENGINE_AAR         := $(ROOT)/android/core/engine/libs/engine.aar
 # 16 KB page alignment of the native libraries (Android 15+ devices).
 ENGINE_CGO_LDFLAGS := -Wl,-z,max-page-size=16384
+# gomobile records the absolute path of the engine module in the Go build info
+# (`=> <dir> (devel)`), even with -trimpath; -ffile-prefix-map does not help
+# (ADR-023). The engine is therefore bound from a copy in a neutral directory
+# that contains neither $$HOME nor the user name.
+ENGINE_STAGE       ?= /tmp/hopwatch-build/engine
+
+# Artifacts scanned by check-paths (missing ones are skipped).
+PATH_CHECK_ARTIFACTS = $(ENGINE_AAR) $(wildcard $(ROOT)/android/app/build/outputs/apk/*/*.apk)
 
 .PHONY: help
 help: ## Show this help
@@ -62,8 +72,11 @@ test-engine: ## gofmt, go mod tidy check, go vet and go test -race on the engine
 
 .PHONY: engine
 engine: engine-tools check-ndk check-jdk17 ## Build android/core/engine/libs/engine.aar with gomobile bind
-	@mkdir -p "$(dir $(ENGINE_AAR))"
-	cd "$(ENGINE_DIR)" && \
+	@case "$(ENGINE_STAGE)" in "$(HOME)"*|*"$$(id -un)"*|/|"") \
+	  echo "ENGINE_STAGE=$(ENGINE_STAGE) must not contain HOME or the user name" >&2; exit 1;; esac
+	@mkdir -p "$(dir $(ENGINE_AAR))" "$(ENGINE_STAGE)"
+	rsync -a --delete "$(ENGINE_DIR)/" "$(ENGINE_STAGE)/"
+	cd "$(ENGINE_STAGE)" && \
 	  PATH="$(TOOLS_BIN):$(JAVA17_HOME)/bin:$$PATH" \
 	  JAVA_HOME="$(JAVA17_HOME)" \
 	  ANDROID_HOME="$(ANDROID_HOME)" \
@@ -74,7 +87,7 @@ engine: engine-tools check-ndk check-jdk17 ## Build android/core/engine/libs/eng
 	    -o "$(ENGINE_AAR)" ./mobile
 
 .PHONY: check-16k
-check-16k: check-ndk ## Verify that every .so in engine.aar has 16 KB aligned LOAD segments
+check-16k: check-ndk ## Verify ABIs in engine.aar; 64-bit .so must have 16 KB aligned LOAD segments
 	@test -f "$(ENGINE_AAR)" || { echo "check-16k: $(ENGINE_AAR) not found, run 'make engine'" >&2; exit 1; }
 	@test -x "$(READELF)" || { echo "check-16k: llvm-readelf not found at $(READELF)" >&2; exit 1; }
 	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
@@ -85,6 +98,8 @@ check-16k: check-ndk ## Verify that every .so in engine.aar has 16 KB aligned LO
 	  if [ ! -f "$$so" ]; then echo "FAIL $$abi: jni/$$abi/libgojni.so missing"; status=1; continue; fi; \
 	  aligns="$$("$(READELF)" -lW "$$so" | awk '$$1 == "LOAD" {print $$NF}')"; \
 	  if [ -z "$$aligns" ]; then echo "FAIL $$abi: no LOAD segments"; status=1; continue; fi; \
+	  case " $(ENGINE_ABIS_64) " in *" $$abi "*) ;; \
+	    *) echo "$$abi: 32-bit, 16 KB not required (LOAD Align $$(echo $$aligns | tr ' ' ','))"; continue;; esac; \
 	  for a in $$aligns; do \
 	    if [ "$$((a))" -lt 16384 ]; then echo "FAIL $$abi: LOAD segment aligned to $$a"; status=1; fi; \
 	  done; \
@@ -95,6 +110,18 @@ check-16k: check-ndk ## Verify that every .so in engine.aar has 16 KB aligned LO
 	done; \
 	if [ "$$status" -ne 0 ]; then echo "check-16k: FAILED" >&2; exit 1; fi; \
 	echo "check-16k: OK"
+
+.PHONY: check-paths
+check-paths: ## Scan engine.aar and APKs for $$HOME / user name (warning for debug, error for release)
+	"$(ROOT)/scripts/check-paths.sh" $(if $(filter 1,$(CHECK_PATHS_STRICT)),--strict) $(PATH_CHECK_ARTIFACTS)
+
+# Same steps locally and in CI (ADR-016, ADR-020). Android targets join in P2.
+CI_STEPS := test-engine engine check-16k
+
+.PHONY: ci
+ci: ## Everything CI runs; path leaks are errors here
+	@for step in $(CI_STEPS); do $(MAKE) --no-print-directory $$step || exit 1; done
+	@$(MAKE) --no-print-directory check-paths CHECK_PATHS_STRICT=1
 
 # --- Toolchain checks ----------------------------------------------------------
 

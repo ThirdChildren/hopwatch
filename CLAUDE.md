@@ -87,9 +87,12 @@ Tenerli allineati qui. Il motore Go è già coperto (P1 di M0); dataset e Androi
 # Motore Go (target del Makefile alla radice; `make help` li elenca)
 make test-engine   # gofmt -l vuoto, go mod tidy -diff, go vet ./..., go test -race ./...
 make engine-tools  # gomobile e gobind in .tools/bin, alla versione di golang.org/x/mobile in engine/go.mod
-make engine        # gomobile bind (arm64 + amd64, -androidapi 29, -javapkg dev.hopwatch.engine, 16 KB)
+make engine        # gomobile bind (arm64 + arm + amd64, -androidapi 29, -javapkg dev.hopwatch.engine, 16 KB)
+                   #   da una copia neutra in ENGINE_STAGE (/tmp/hopwatch-build/engine), ADR-023
                    #   -> android/core/engine/libs/engine.aar (non versionato)
-make check-16k     # tutti i LOAD di jni/{arm64-v8a,x86_64}/libgojni.so allineati a 16 KB (llvm-readelf dell'NDK)
+make check-16k     # ABI arm64-v8a, armeabi-v7a, x86_64 presenti; LOAD a 16 KB solo per i 64 bit
+make check-paths   # $HOME/nome utente in engine.aar e negli APK: avviso (debug), errore (release o CHECK_PATHS_STRICT=1)
+make ci            # tutto ciò che esegue la CI, check-paths in modalità strict (stessi passi in locale e in CI)
 cd engine && go test -run=^$ -fuzz=FuzzParseConfig -fuzztime=30s ./internal/engine   # fuzzing della config
 
 # Variabili sovrascrivibili (default tra parentesi). Il Makefile non legge ~/.bashrc.d:
