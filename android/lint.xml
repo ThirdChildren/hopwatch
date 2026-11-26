@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Shared lint configuration (docs/plans/M0.md, P2): Security and Correctness
+     findings are errors; version-currency checks stay warnings because they
+     depend on the release calendar, not on the code (versions are pinned on
+     purpose, ADR-017). -->
+<lint>
+    <issue id="Security" severity="error" />
+    <issue id="Correctness" severity="error" />
+    <issue id="HardcodedText" severity="error" />
+    <issue id="MissingTranslation" severity="error" />
+    <issue id="ExtraTranslation" severity="error" />
+
+    <issue id="GradleDependency" severity="warning" />
+    <issue id="AndroidGradlePluginVersion" severity="warning" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
+    <issue id="OldTargetApi" severity="warning" />
+</lint>

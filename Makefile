@@ -50,6 +50,17 @@ ENGINE_CGO_LDFLAGS := -Wl,-z,max-page-size=16384
 # that contains neither $$HOME nor the user name.
 ENGINE_STAGE       ?= /tmp/hopwatch-build/engine
 
+# --- Android build ------------------------------------------------------------
+ANDROID_DIR := $(ROOT)/android
+APK_DEBUG   := $(ANDROID_DIR)/app/build/outputs/apk/debug/app-debug.apk
+ADB         ?= $(ANDROID_HOME)/platform-tools/adb
+# Gradle runs on the same JDK 17 as CI (Temurin 17, ADR-017); the modules also
+# declare jvmToolchain(17). ANDROID_HOME is passed explicitly so that no
+# local.properties (which would hold a local path) is needed.
+GRADLEW      = cd "$(ANDROID_DIR)" && JAVA_HOME="$(JAVA17_HOME)" ANDROID_HOME="$(ANDROID_HOME)" \
+               ./gradlew --console=plain
+GRADLE_FLAGS ?=
+
 # Artifacts scanned by check-paths (missing ones are skipped).
 PATH_CHECK_ARTIFACTS = $(ENGINE_AAR) $(wildcard $(ROOT)/android/app/build/outputs/apk/*/*.apk)
 
@@ -111,12 +122,26 @@ check-16k: check-ndk ## Verify ABIs in engine.aar; 64-bit .so must have 16 KB al
 	if [ "$$status" -ne 0 ]; then echo "check-16k: FAILED" >&2; exit 1; fi; \
 	echo "check-16k: OK"
 
+.PHONY: test-android
+test-android: check-jdk17 check-aar ## Kotlin unit tests, Android lint and ktlint
+	$(GRADLEW) $(GRADLE_FLAGS) testDebugUnitTest lint ktlintCheck
+
+.PHONY: apk
+apk: engine ## Build the engine, then the debug APK (android/app/build/outputs/apk/debug/)
+	$(GRADLEW) $(GRADLE_FLAGS) :app:assembleDebug
+	@echo "apk: $(APK_DEBUG)"
+
+.PHONY: install
+install: ## Install the debug APK with adb (set ANDROID_SERIAL to pick a device)
+	@test -f "$(APK_DEBUG)" || { echo "install: $(APK_DEBUG) not found, run 'make apk'" >&2; exit 1; }
+	"$(ADB)" install -r "$(APK_DEBUG)"
+
 .PHONY: check-paths
 check-paths: ## Scan engine.aar and APKs for $$HOME / user name (warning for debug, error for release)
 	"$(ROOT)/scripts/check-paths.sh" $(if $(filter 1,$(CHECK_PATHS_STRICT)),--strict) $(PATH_CHECK_ARTIFACTS)
 
-# Same steps locally and in CI (ADR-016, ADR-020). Android targets join in P2.
-CI_STEPS := test-engine engine check-16k
+# Same steps locally and in CI (ADR-016, ADR-020).
+CI_STEPS := test-engine engine check-16k test-android apk
 
 .PHONY: ci
 ci: ## Everything CI runs; path leaks are errors here
@@ -147,3 +172,7 @@ check-jdk17:
 	case "$$v" in "javac 17"|"javac 17."*) ;; \
 	  *) echo "JAVA17_HOME=$(JAVA17_HOME) is not a JDK 17 ($$v)" >&2; exit 1;; \
 	esac
+
+.PHONY: check-aar
+check-aar:
+	@test -f "$(ENGINE_AAR)" || { echo "$(ENGINE_AAR) not found, run 'make engine'" >&2; exit 1; }

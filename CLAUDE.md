@@ -81,7 +81,7 @@ hopwatch/
 
 ## Comandi
 
-Tenerli allineati qui. Il motore Go è già coperto (P1 di M0); dataset e Android arrivano con P2–P4.
+Tenerli allineati qui. Motore Go (P1 di M0) e Android (P2) sono coperti; i dataset arrivano con P4.
 
 ```bash
 # Motore Go (target del Makefile alla radice; `make help` li elenca)
@@ -92,7 +92,7 @@ make engine        # gomobile bind (arm64 + arm + amd64, -androidapi 29, -javapk
                    #   -> android/core/engine/libs/engine.aar (non versionato)
 make check-16k     # ABI arm64-v8a, armeabi-v7a, x86_64 presenti; LOAD a 16 KB solo per i 64 bit
 make check-paths   # $HOME/nome utente in engine.aar e negli APK: avviso (debug), errore (release o CHECK_PATHS_STRICT=1)
-make ci            # tutto ciò che esegue la CI, check-paths in modalità strict (stessi passi in locale e in CI)
+make ci            # test-engine, engine, check-16k, test-android, apk, poi check-paths strict (stessi passi in locale e in CI)
 cd engine && go test -run=^$ -fuzz=FuzzParseConfig -fuzztime=30s ./internal/engine   # fuzzing della config
 
 # Variabili sovrascrivibili (default tra parentesi). Il Makefile non legge ~/.bashrc.d:
@@ -104,13 +104,18 @@ make engine ANDROID_HOME=/opt/android-sdk JAVA17_HOME=/opt/jdk-17
 # Dataset (DB-IP Lite, Natural Earth, PeeringDB IXP) — da creare in P4
 make geodata       # scarica in data/ e copia in android/app/src/main/assets/
 
-# Android — da creare in P2
-cd android && ./gradlew assembleDebug
-cd android && ./gradlew testDebugUnitTest lint
-cd android && ./gradlew connectedDebugAndroidTest   # serve un device/emulatore
-
-# Install sul Pixel (debug wireless)
-adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+# Android (Gradle con JAVA_HOME=$JAVA17_HOME come in CI; moduli con jvmToolchain(17))
+make test-android  # ./gradlew testDebugUnitTest lint ktlintCheck (serve engine.aar: `make engine`)
+make apk           # make engine, poi :app:assembleDebug -> android/app/build/outputs/apk/debug/app-debug.apk
+make install       # adb install -r dell'APK debug (ANDROID_SERIAL per scegliere il device)
+make test-android GRADLE_FLAGS=--offline            # flag extra per Gradle
+cd android && ./gradlew ktlintFormat                # corregge lo stile Kotlin (.editorconfig)
+cd android && ./gradlew connectedDebugAndroidTest   # serve un device/emulatore (da P6)
+# Dipendenze nuove o aggiornate: rigenerare i checksum (gradle/verification-metadata.xml) con
+#   cd android && ./gradlew --write-verification-metadata sha256 --no-configuration-cache --rerun-tasks \
+#     help testDebugUnitTest lint ktlintCheck assembleDebug assembleRelease
+# Lanciando ./gradlew a mano con un JDK diverso dal 17, Gradle trova il toolchain 17 da
+# JAVA17_HOME o JAVA_HOME_17_X64 (gradle.properties); non lo scarica mai.
 ```
 
 ---

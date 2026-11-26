@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="app_name" translatable="false">HopWatch</string>
+    <string name="home_tagline">Monitor delle connessioni di rete. Nessun dato lascia il telefono.</string>
+    <string name="home_engine_title">Motore di rete</string>
+    <string name="home_engine_loading">Caricamento del motore…</string>
+    <string name="home_engine_version">Versione: %1$s</string>
+    <string name="home_engine_incompatible">Versione del motore non compatibile: %1$s (questa app richiede api.%2$d).</string>
+    <string name="home_engine_unavailable">Impossibile caricare il motore di rete.</string>
+</resources>
