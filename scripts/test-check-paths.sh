@@ -30,9 +30,13 @@ chmod +x "$tmp/bin/id"
 # Test-only allowlist: same format as check-paths.allow.
 cat >"$tmp/allow" <<'EOF'
 # fixture: a dex string table entry equal to the user name
-runner  app-debug.apk  classes*.dex  runner
+runner  app-debug.apk  classes8.dex  runner
 # an entry can never exempt a HOME match
-runner  app-debug.apk  classes*.dex  /home/runner/work
+runner  app-debug.apk  classes3.dex  /home/runner/work
+# entries for release APKs and AARs are ignored by the checker
+runner  app-release-unsigned.apk  classes8.dex  runner
+runner  app-release-unsigned.apk  classes8.dex  /home/runner/work/hopwatch/hopwatch/engine
+runner  engine.aar  classes.jar  runner
 EOF
 
 # mkzip OUT NAME=CONTENT...: zip archive whose entries hold the given text.
@@ -68,7 +72,8 @@ expect() {
 }
 
 f="$tmp/f"
-mkdir -p "$f/clean" "$f/home" "$f/ident" "$f/manifest" "$f/word" "$f/homeexact" "$f/alice" "$f/rel"
+mkdir -p "$f/clean" "$f/home" "$f/ident" "$f/manifest" "$f/word" "$f/homeexact" "$f/alice" "$f/rel" \
+  "$f/relpath" "$f/aarword" "$f/otherdex"
 
 mkzip "$f/inner-clean.jar" "a/B.class=hello world"
 mkzip "$f/clean/engine.aar" "classes.jar.txt=placeholder"
@@ -82,6 +87,11 @@ mkzip "$f/word/app-debug.apk" "classes2.dex=see runner/cache"
 mkzip "$f/homeexact/app-debug.apk" "classes3.dex=/home/runner/work"
 mkzip "$f/rel/app-release-unsigned.apk" "classes8.dex=runner"
 mkzip "$f/alice/app-debug.apk" "classes8.dex=alice"
+# Fake runner build path in a release APK and the bare word in an AAR.
+mkzip "$f/relpath/app-release-unsigned.apk" "classes8.dex=/home/runner/work/hopwatch/hopwatch/engine"
+mkzip "$f/aarword/engine.aar" "classes.jar=runner"
+# The identifier in a different dex than the reviewed one.
+mkzip "$f/otherdex/app-debug.apk" "classes7.dex=runner"
 
 none="$tmp/no-allow"
 : >"$none"
@@ -103,6 +113,15 @@ expect "no artifacts at all fails"            1 runner "$none" "$f/missing.apk"
 # The committed allowlist must cover the known runner false positive (dex identifier).
 expect "committed allowlist: runner identifier" 0 runner "$real_allow" --strict "$f/ident/app-debug.apk"
 expect "committed allowlist: Built-By fails"    1 runner "$real_allow" --strict "$f/manifest/app-debug.apk"
+# ADR-025: the exception is for the debug APK only, at the exact entry.
+expect "committed allowlist: runner path in release fails" 1 runner "$real_allow" --strict "$f/relpath/app-release-unsigned.apk"
+expect "committed allowlist: runner path in release, no flag" 1 runner "$real_allow" "$f/relpath/app-release-unsigned.apk"
+expect "committed allowlist: runner word in release fails" 1 runner "$real_allow" --strict "$f/rel/app-release-unsigned.apk"
+expect "committed allowlist: runner word in aar fails"     1 runner "$real_allow" --strict "$f/aarword/engine.aar"
+expect "committed allowlist: other dex fails"              1 runner "$real_allow" --strict "$f/otherdex/app-debug.apk"
+expect "release/aar entries in an allowlist are ignored"   1 runner "$tmp/allow" --strict "$f/rel/app-release-unsigned.apk"
+expect "release path entry in an allowlist is ignored"     1 runner "$tmp/allow" --strict "$f/relpath/app-release-unsigned.apk"
+expect "aar entry in an allowlist is ignored"              1 runner "$tmp/allow" --strict "$f/aarword/engine.aar"
 
 echo "test-check-paths: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

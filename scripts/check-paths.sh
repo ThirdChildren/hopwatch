@@ -47,12 +47,14 @@ if [[ -f "$allow_file" ]]; then
 fi
 
 # allowed ARTIFACT ENTRY STRING: 0 if an allowlist entry exempts STRING.
+# Artifact name, entry path and string must all match exactly (no globs).
+# Release APKs and AARs can never be exempted (ADR-025), whatever the file says.
 allowed() {
+  case "$1" in *release* | *.aar) return 1 ;; esac
   local e a_artifact a_entry a_string
   for e in ${allow[@]+"${allow[@]}"}; do
     IFS=$'\t' read -r a_artifact a_entry a_string <<<"$e"
-    # shellcheck disable=SC2053 # globs on purpose
-    if [[ "$1" == $a_artifact && "$2" == $a_entry && "$3" == "$a_string" ]]; then
+    if [[ "$1" == "$a_artifact" && "$2" == "$a_entry" && "$3" == "$a_string" ]]; then
       return 0
     fi
   done

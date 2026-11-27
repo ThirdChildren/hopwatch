@@ -3,11 +3,14 @@
 # Reviewed exceptions for scripts/check-paths.sh (ADR-023).
 #
 # Format, one entry per line (whitespace separated):
-#   USER  ARTIFACT-GLOB  ENTRY-GLOB  EXACT-STRING
+#   USER  ARTIFACT  ENTRY  EXACT-STRING
 # An entry exempts a `strings -a` line only when the build user (`id -un`) is
-# USER, the artifact basename matches ARTIFACT-GLOB, the path inside the
-# unpacked archive matches ENTRY-GLOB and the whole line equals EXACT-STRING.
+# USER, the artifact basename equals ARTIFACT, the path inside the unpacked
+# archive equals ENTRY and the whole line equals EXACT-STRING (no globs).
 # It applies only to user-name matches: a match of $HOME is never exempted.
+# Entries for release APKs (*release*) and AARs are ignored by the checker.
+# If a dependency update moves the string to another dex file, CI fails and
+# the entry must be reviewed again, on purpose.
 # Every entry needs a comment with the cause. Never add the developer's own
 # user name here: fix the build instead.
 
@@ -17,4 +20,4 @@
 # table holds the bare identifier "runner". It is code from a checksummed
 # dependency, not a path of the build machine. Release dex files drop local
 # variable names and are not covered by this entry.
-runner  app-debug.apk  classes*.dex  runner
+runner  app-debug.apk  classes8.dex  runner
