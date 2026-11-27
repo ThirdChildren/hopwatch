@@ -30,12 +30,12 @@ chmod +x "$tmp/bin/id"
 # Test-only allowlist: same format as check-paths.allow.
 cat >"$tmp/allow" <<'EOF'
 # fixture: a dex string table entry equal to the user name
-runner  app-debug.apk  classes8.dex  runner
+runner  app-debug.apk  classes10.dex  runner
 # an entry can never exempt a HOME match
 runner  app-debug.apk  classes3.dex  /home/runner/work
 # entries for release APKs and AARs are ignored by the checker
-runner  app-release-unsigned.apk  classes8.dex  runner
-runner  app-release-unsigned.apk  classes8.dex  /home/runner/work/hopwatch/hopwatch/engine
+runner  app-release-unsigned.apk  classes10.dex  runner
+runner  app-release-unsigned.apk  classes10.dex  /home/runner/work/hopwatch/hopwatch/engine
 runner  engine.aar  classes.jar  runner
 EOF
 
@@ -82,14 +82,14 @@ mkzip "$f/clean/engine.aar" "classes.jar.txt=placeholder"
 mkzip "$f/inner-home.jar" "x/Info.txt=built from /home/runner/work/hopwatch/hopwatch/engine"
 mkzip "$f/home/engine.aar" "R.txt=int id 1"
 (cd "$f" && zip -q home/engine.aar inner-home.jar)
-mkzip "$f/ident/app-debug.apk" "classes8.dex=runner" "classes.dex=running runnable TestRunner runners"
+mkzip "$f/ident/app-debug.apk" "classes10.dex=runner" "classes.dex=running runnable TestRunner runners"
 mkzip "$f/manifest/app-debug.apk" "META-INF/MANIFEST.MF=Built-By: runner"
 mkzip "$f/word/app-debug.apk" "classes2.dex=see runner/cache"
 mkzip "$f/homeexact/app-debug.apk" "classes3.dex=/home/runner/work"
-mkzip "$f/rel/app-release-unsigned.apk" "classes8.dex=runner"
-mkzip "$f/alice/app-debug.apk" "classes8.dex=alice"
+mkzip "$f/rel/app-release-unsigned.apk" "classes10.dex=runner"
+mkzip "$f/alice/app-debug.apk" "classes10.dex=alice"
 # Fake runner build path in a release APK and the bare word in an AAR.
-mkzip "$f/relpath/app-release-unsigned.apk" "classes8.dex=/home/runner/work/hopwatch/hopwatch/engine"
+mkzip "$f/relpath/app-release-unsigned.apk" "classes10.dex=/home/runner/work/hopwatch/hopwatch/engine"
 mkzip "$f/aarword/engine.aar" "classes.jar=runner"
 # The identifier in a different dex than the reviewed one.
 mkzip "$f/otherdex/app-debug.apk" "classes7.dex=runner"

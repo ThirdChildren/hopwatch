@@ -20,4 +20,4 @@
 # table holds the bare identifier "runner". It is code from a checksummed
 # dependency, not a path of the build machine. Release dex files drop local
 # variable names and are not covered by this entry.
-runner  app-debug.apk  classes8.dex  runner
+runner  app-debug.apk  classes10.dex  runner
