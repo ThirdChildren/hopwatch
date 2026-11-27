@@ -61,8 +61,6 @@ func TestStartClosesFdOnEveryPath(t *testing.T) {
 		s      EventSink
 		want   error
 	}{
-		{"valid config (stub)", `{"mtu":1500,"logLevel":"warn","batchIntervalMs":500}`, fakeController{}, fakeSink{}, errNotImplemented},
-		{"empty config (stub)", ``, fakeController{}, fakeSink{}, errNotImplemented},
 		{"invalid config", `{"mtu":100}`, fakeController{}, fakeSink{}, engine.ErrInvalidConfig},
 		{"malformed config", `{`, fakeController{}, fakeSink{}, engine.ErrInvalidConfig},
 		{"nil controller", `{}`, nil, fakeSink{}, nil},
@@ -83,6 +81,50 @@ func TestStartClosesFdOnEveryPath(t *testing.T) {
 				t.Error("IsRunning() = true after a failed Start")
 			}
 		})
+	}
+}
+
+// TestStartStopLifecycle runs the real engine on a socket pair standing in
+// for the TUN.
+func TestStartStopLifecycle(t *testing.T) {
+	fd, peer := tunPair(t)
+	if err := Start(fd, `{"mtu":1500,"logLevel":"warn","batchIntervalMs":500}`, fakeController{}, fakeSink{}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !IsRunning() {
+		t.Fatal("IsRunning() = false after Start")
+	}
+
+	// A second Start fails and still closes the fd it was given.
+	fd2, peer2 := tunPair(t)
+	if err := Start(fd2, "", fakeController{}, fakeSink{}); err == nil {
+		t.Error("second Start succeeded, want already running")
+	}
+	assertPeerClosed(t, peer2)
+	if !IsRunning() {
+		t.Fatal("the failed second Start stopped the running engine")
+	}
+
+	var stats map[string]int64
+	if err := json.Unmarshal([]byte(Stats()), &stats); err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if len(stats) != 11 {
+		t.Errorf("Stats has %d keys, want 11", len(stats))
+	}
+	if err := OnNetworkChanged(); err != nil {
+		t.Errorf("OnNetworkChanged = %v", err)
+	}
+
+	if err := Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if IsRunning() {
+		t.Error("IsRunning() = true after Stop")
+	}
+	assertPeerClosed(t, peer)
+	if err := Stop(); err != nil {
+		t.Errorf("second Stop = %v", err)
 	}
 }
 

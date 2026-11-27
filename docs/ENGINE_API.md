@@ -55,6 +55,7 @@ Aggiungere funzioni o campi è compatibile e non incrementa `N`; rinominare, rim
 
 ## Semantica (da `api.1`)
 - **Proprietà del fd**: `Start` diventa proprietario di `tunFd` (Kotlin usa `ParcelFileDescriptor.detachFd()`) e lo chiude **sempre**, anche quando ritorna errore. Kotlin non lo chiude mai.
+- **Modalità del fd**: il fd può essere bloccante o non bloccante. Il motore lo mette in `O_NONBLOCK` da solo (`fdbased.New` di gVisor) e lo legge con `ppoll` più un eventfd di stop, quindi Kotlin **non** chiama `Builder.setBlocking` (verificato in P5, `docs/plans/M0.md` §5).
 - `Start` non blocca: prepara lo stack, avvia le goroutine e ritorna. Errore se il motore è già attivo o la config non è valida.
 - `Stop` è idempotente e blocca finché tutte le goroutine sono terminate (massimo 3 s); chiude i socket upstream e il fd. Non va chiamato dal thread di una callback.
 - `Protect` viene chiamato prima di `connect()` su thread Go; se ritorna `false` la connessione viene abortita (RST all'app) e conta in `protectErrors`.
@@ -63,7 +64,9 @@ Aggiungere funzioni o campi è compatibile e non incrementa `N`; rinominare, rim
 - Kotlin chiama `Start`, `Stop` e `Stats` da `Dispatchers.IO`, mai dal main thread.
 - A motore fermo: `Stop` ritorna `nil`, `IsRunning` `false`, `OnNetworkChanged` è un no-op che ritorna `nil`, `Stats` restituisce lo schema completo con tutti i contatori a zero.
 - `Start` ritorna errore anche con `tunFd < 0` (nulla da chiudere) e con `Controller` o `EventSink` nil (con `tunFd` valido lo chiude comunque). Lato Java ogni `error` diventa un'eccezione (`throws Exception`).
-- Fino a P5 di M0 `Start` è uno stub: valida gli argomenti, chiude il fd e ritorna un errore che contiene `not implemented`.
+- **Errore del TUN** (lettura fallita, oppure 3 scritture consecutive fallite con errori non transitori): il motore emette subito `engine_error` con `fatal: true` e si ferma da solo, chiudendo anche il fd. `IsRunning` diventa `false` e `Stats` torna a zero. Kotlin ferma la VPN e chiama comunque `Stop` (idempotente), da `Dispatchers.IO` e mai dentro `OnEvents`. Un nuovo `Start` dopo un arresto fatale è ammesso.
+- `Protect` rifiutato: ogni socket conta in `protectErrors`, ma si emette un solo `engine_error{code:"protect", fatal:false}` per esecuzione.
+- Da P5 di M0 `Start` avvia davvero il forwarding (TCP dial-first, UDP per 5-tupla, ICMP non inoltrato, multicast e broadcast scartati; ADR-012, ADR-019, ADR-027).
 
 ## `Stats()` (da `api.1`)
 
@@ -72,6 +75,13 @@ Aggiungere funzioni o campi è compatibile e non incrementa `N`; rinominare, rim
   "bytesUp": 1048576, "bytesDown": 8388608, "dialErrors": 4, "protectErrors": 0,
   "udpDropped": 0, "nonUnicastDropped": 2 }
 ```
+Significato dei campi:
+- `tcpActive`/`udpActive` sono i flussi aperti in questo momento; `tcpOpened`/`udpOpened` quelli aperti dall'avvio, cioè quelli con l'upstream connesso (un dial fallito non conta).
+- `bytesUp`/`bytesDown` contano i byte di payload app → upstream e upstream → app, senza gli header.
+- `dialErrors` conta i dial upstream falliti per un motivo diverso dalla protezione; `protectErrors` i socket che la piattaforma non ha protetto (nessun `connect()` eseguito).
+- `udpDropped` conta i pacchetti delle nuove associazioni UDP rifiutate perché si è raggiunto il limite di 4096.
+- `nonUnicastDropped` conta i pacchetti verso multicast, broadcast o indirizzi non specificati.
+
 Le milestone successive aggiungono campi (ad esempio pps/bps), senza rimuovere quelli esistenti.
 
 ## Config (`configJSON`)

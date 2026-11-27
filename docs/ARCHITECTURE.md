@@ -61,7 +61,8 @@ Vedi `.claude/agents/go-engine.md` per le responsabilità di dettaglio. I punti 
 - `feature/*`: UI e ViewModel per area.
 
 ## Concorrenza e prestazioni
-- Go: una goroutine per direzione per flusso TCP; i flussi UDP condividono un reader con dispatch per 5-tupla. Pool di buffer (`sync.Pool`, 64 KB).
+- Go: una goroutine per direzione per flusso TCP e per associazione UDP (in M0 un socket upstream per 5-tupla, ADR-019); i pacchetti del TUN si elaborano sulla goroutine che legge il fd (`fdbased` con un solo processore, ADR-027). Pool di buffer (`sync.Pool`, 64 KB). Inattività: un unico sweeper per TCP, una deadline riarmata a ogni scadenza per UDP; nessun ticker a riposo.
+- Unico punto di dial: solo `internal/upstream` crea socket in uscita, ciascuno protetto con `Protect` prima di `connect()`, e un test statico lo verifica (ADR-028).
 - JNI: solo batch. Target ≤ 2 chiamate al secondo in steady state.
 - Room: un writer (`Dispatchers.IO.limitedParallelism(1)`), inserimenti in transazione.
 - UI: Paging 3 per le liste, mappa aggiornata al massimo 1 volta al secondo in modalità live.

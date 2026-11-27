@@ -99,6 +99,7 @@ make ci            # test-scripts, test-engine, engine, check-16k, test-android,
                    #   poi check-paths strict. Stessi passi in locale e in CI (.github/workflows/ci.yml esegue solo questo)
 make lint-workflows  # actionlint v1.7.12 (in .tools/bin) su .github/workflows; non fa parte di make ci
 cd engine && go test -run=^$ -fuzz=FuzzParseConfig -fuzztime=30s ./internal/engine   # fuzzing della config
+cd engine && go test -run='^$' -bench=BenchmarkTCPForward -benchtime=3s ./internal/stack  # throughput TCP in memoria (riferimento in docs/plans/M0.md §P5)
 
 # Variabili sovrascrivibili (default tra parentesi). Il Makefile non legge ~/.bashrc.d:
 #   ANDROID_HOME ($HOME/Android/Sdk), NDK_VERSION (30.0.16248370, NDK in $ANDROID_HOME/ndk/<versione>),

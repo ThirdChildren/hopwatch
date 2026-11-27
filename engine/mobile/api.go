@@ -5,6 +5,8 @@ package mobile
 import (
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 
@@ -33,17 +35,16 @@ type EventSink interface {
 	OnEvents(payload []byte)
 }
 
-// errNotImplemented is returned by Start until the forwarding engine lands
-// (docs/plans/M0.md, step P5).
-var errNotImplemented = errors.New("not implemented")
-
 // Start starts the engine on the TUN file descriptor tunFd with the JSON
 // configuration configJSON, the platform Controller c and the event sink s.
 //
 // Start takes ownership of tunFd and always closes it, including when it
-// returns an error. It does not block: it sets up the stack, starts the
-// engine goroutines and returns. It returns an error if the engine is
-// already running, if c or s is nil, or if configJSON is invalid.
+// returns an error. The fd may be blocking or non-blocking: the engine
+// switches it to non-blocking mode itself (gVisor fdbased) and polls it, so
+// the app does not need VpnService.Builder.setBlocking. Start does not
+// block: it sets up the stack, starts the engine goroutines and returns. It
+// returns an error if tunFd is negative, if the engine is already running,
+// if c or s is nil, or if configJSON is invalid.
 //
 // configJSON keys used by api.1 (unknown keys are ignored, missing keys take
 // the default):
@@ -53,41 +54,82 @@ var errNotImplemented = errors.New("not implemented")
 // mtu must be in [1280, 9000], logLevel one of debug, info, warn, error, and
 // batchIntervalMs in [50, 10000].
 //
-// In this build Start is a stub: after validating its arguments it closes
-// tunFd and returns a "not implemented" error.
-func Start(tunFd int32, configJSON string, c Controller, s EventSink) (err error) {
+// If the TUN fails later (read or write error), the engine emits a fatal
+// engine_error event and stops by itself: IsRunning then returns false. The
+// app still calls Stop (idempotent) from a background thread, never from the
+// OnEvents callback.
+func Start(tunFd int32, configJSON string, c Controller, s EventSink) error {
 	if tunFd < 0 {
 		return fmt.Errorf("start: invalid tun fd %d", tunFd)
 	}
-	// Ownership of tunFd is ours from here on: close it on every path.
-	defer func() {
-		if cerr := unix.Close(int(tunFd)); cerr != nil && err == nil {
-			err = fmt.Errorf("start: close tun fd: %w", cerr)
+	fd := int(tunFd)
+	mu.Lock()
+	defer mu.Unlock()
+	if old := current.Load(); old != nil {
+		if old.Running() {
+			_ = unix.Close(fd)
+			return errors.New("start: engine already running")
 		}
-	}()
+		// Stopped by a fatal error: finish its teardown before replacing it.
+		_ = old.Stop()
+		current.Store(nil)
+	}
 	if c == nil {
+		_ = unix.Close(fd)
 		return errors.New("start: nil Controller")
 	}
 	if s == nil {
+		_ = unix.Close(fd)
 		return errors.New("start: nil EventSink")
 	}
-	if _, err := engine.ParseConfig(configJSON); err != nil {
+	cfg, err := engine.ParseConfig(configJSON)
+	if err != nil {
+		_ = unix.Close(fd)
 		return fmt.Errorf("start: %w", err)
 	}
-	return fmt.Errorf("start: %w", errNotImplemented)
+	e, err := engine.Start(cfg, fd, controller{c}, s) // owns fd from here
+	if err != nil {
+		return fmt.Errorf("start: %w", err)
+	}
+	current.Store(e)
+	return nil
 }
+
+var (
+	// mu serialises Start and Stop; current is read without it.
+	mu      sync.Mutex
+	current atomic.Pointer[engine.Engine]
+)
+
+// controller adapts the gomobile Controller (int32 fds) to the engine.
+type controller struct{ c Controller }
+
+func (a controller) Protect(fd int) bool { return a.c.Protect(int32(fd)) }
 
 // Stop stops the engine. It is idempotent: calling it when the engine is not
 // running returns nil. It blocks until every engine goroutine has exited (at
 // most 3 s) and closes the upstream sockets and the TUN fd. It must not be
 // called from the thread of a Controller or EventSink callback.
 func Stop() error {
+	mu.Lock()
+	defer mu.Unlock()
+	e := current.Load()
+	if e == nil {
+		return nil
+	}
+	err := e.Stop()
+	current.Store(nil)
+	if err != nil {
+		return fmt.Errorf("stop: %w", err)
+	}
 	return nil
 }
 
-// IsRunning reports whether the engine has been started and not yet stopped.
+// IsRunning reports whether the engine has been started and is forwarding:
+// false after Stop and after a fatal engine_error.
 func IsRunning() bool {
-	return false
+	e := current.Load()
+	return e != nil && e.Running()
 }
 
 // OnNetworkChanged must be called by the app when the default network
@@ -95,6 +137,9 @@ func IsRunning() bool {
 // associations dropped) so that apps reconnect on the new network. It is a
 // no-op returning nil when the engine is not running.
 func OnNetworkChanged() error {
+	if e := current.Load(); e != nil {
+		e.NetworkChanged()
+	}
 	return nil
 }
 
@@ -107,5 +152,9 @@ func OnNetworkChanged() error {
 // All counters are zero when the engine is not running. Later API levels
 // may add keys but never remove existing ones.
 func Stats() string {
-	return engine.Stats{}.JSON()
+	e := current.Load()
+	if e == nil || !e.Running() {
+		return engine.Stats{}.JSON()
+	}
+	return e.Stats().JSON()
 }

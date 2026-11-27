@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"gvisor.dev/gvisor/pkg/tcpip"
+
+	"github.com/ThirdChildren/hopwatch/engine/internal/stack"
+	"github.com/ThirdChildren/hopwatch/engine/internal/tun"
+	"github.com/ThirdChildren/hopwatch/engine/internal/upstream"
+)
+
+// StopTimeout bounds Stop: after it, Stop returns an error and the
+// remaining teardown continues in the background.
+const StopTimeout = 3 * time.Second
+
+// ErrStopTimeout is wrapped by Stop when the goroutines did not all exit
+// within StopTimeout.
+var ErrStopTimeout = errors.New("engine did not stop in time")
+
+// Controller is the part of the platform the engine calls back
+// (VpnService). Protect is called before connect() on every outbound
+// socket.
+type Controller interface {
+	Protect(fd int) bool
+}
+
+// Engine is a running engine instance: TUN, gVisor stack and forwarders.
+type Engine struct {
+	cfg     Config
+	log     *slog.Logger
+	cnt     stack.Counters
+	started time.Time
+
+	dev    *tun.Device
+	st     *stack.Stack
+	events *batcher
+
+	protectReported atomic.Bool
+	stopping        atomic.Bool
+	stopOnce        sync.Once
+	done            chan struct{}
+	stopErr         error
+}
+
+// options are test hooks; production code uses the zero value.
+type options struct {
+	// dialer replaces the direct dialer (tests redirect to loopback). It
+	// receives the protect function the direct dialer would use.
+	dialer func(upstream.ProtectFunc) upstream.Dialer
+	logger *slog.Logger
+}
+
+// Start takes ownership of tunFd (closing it on every error path), sets up
+// the stack and the forwarders and returns without blocking.
+func Start(cfg Config, tunFd int, c Controller, sink EventSink) (*Engine, error) {
+	return start(cfg, tunFd, c, sink, options{})
+}
+
+func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*Engine, error) {
+	if c == nil || sink == nil {
+		if tunFd >= 0 {
+			_ = closeFd(tunFd)
+		}
+		return nil, errors.New("engine: nil Controller or EventSink")
+	}
+	if err := cfg.Validate(); err != nil {
+		if tunFd >= 0 {
+			_ = closeFd(tunFd)
+		}
+		return nil, err
+	}
+	log := opts.logger
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.SlogLevel()}))
+	}
+	e := &Engine{cfg: cfg, log: log, started: time.Now(), done: make(chan struct{})}
+	e.events = newBatcher(sink, time.Duration(cfg.BatchIntervalMs)*time.Millisecond, log)
+
+	dev, err := tun.New(tunFd, uint32(cfg.MTU), e.onTunClosed)
+	if err != nil {
+		e.events.close()
+		return nil, fmt.Errorf("engine: %w", err)
+	}
+	e.dev = dev
+
+	protect := func(fd int) bool {
+		if c.Protect(fd) {
+			return true
+		}
+		// Counted per socket in protectErrors; reported once per run.
+		if e.protectReported.CompareAndSwap(false, true) {
+			e.events.emitError(CodeProtect, false, "socket protection refused by the platform")
+		}
+		return false
+	}
+	var dialer upstream.Dialer
+	if opts.dialer != nil {
+		dialer = opts.dialer(protect)
+	} else {
+		dialer = upstream.NewDirect(protect)
+	}
+
+	st, err := stack.New(stack.Config{
+		Link:         dev.LinkEndpoint(),
+		Dialer:       dialer,
+		Counters:     &e.cnt,
+		Logger:       log,
+		OnPanic:      e.onPanic,
+		OnWriteError: e.onTunWriteError,
+	})
+	if err != nil {
+		_ = dev.Close()
+		e.events.close()
+		return nil, fmt.Errorf("engine: %w", err)
+	}
+	e.st = st
+	log.Info("engine started", "mtu", cfg.MTU)
+	return e, nil
+}
+
+// onTunClosed runs on the link dispatcher goroutine when the TUN read loop
+// ends. During Stop that is expected; otherwise the TUN is gone: report a
+// fatal error and stop. It must not block (the stack waits for it).
+func (e *Engine) onTunClosed(tcpip.Error) {
+	if e.stopping.Load() {
+		return
+	}
+	e.fatal(CodeTunRead, "reading from the TUN failed")
+}
+
+func (e *Engine) onTunWriteError(tcpip.Error) {
+	e.fatal(CodeTunWrite, "writing to the TUN failed")
+}
+
+func (e *Engine) onPanic(component string) {
+	e.events.emitError(CodePanic, false, "recovered panic in "+component)
+}
+
+func (e *Engine) fatal(code, msg string) {
+	if e.stopping.Load() {
+		return
+	}
+	e.log.Error("fatal engine error", "code", code)
+	e.events.emitError(code, true, msg)
+	e.beginStop()
+}
+
+// beginStop starts the teardown once, on its own goroutine.
+func (e *Engine) beginStop() {
+	e.stopOnce.Do(func() {
+		e.stopping.Store(true)
+		go e.teardown()
+	})
+}
+
+func (e *Engine) teardown() {
+	ctx, cancel := context.WithTimeout(context.Background(), StopTimeout)
+	defer cancel()
+	// Aborts every flow and destroys the stack, which detaches the TUN link
+	// endpoint and waits for its dispatcher: after this nothing reads the
+	// fd, even if some forwarder goroutine is still winding down.
+	err := e.st.Close(ctx)
+	if cerr := e.dev.Close(); cerr != nil && err == nil {
+		err = cerr
+	}
+	e.events.close() // flushes pending events
+	e.stopErr = err
+	close(e.done)
+	e.log.Info("engine stopped")
+}
+
+// Stop stops the engine and blocks until every goroutine has exited, at
+// most StopTimeout. It is idempotent and safe after a fatal self-stop.
+func (e *Engine) Stop() error {
+	e.beginStop()
+	t := time.NewTimer(StopTimeout + 100*time.Millisecond)
+	defer t.Stop()
+	select {
+	case <-e.done:
+		return e.stopErr
+	case <-t.C:
+		return fmt.Errorf("engine: stop: %w", ErrStopTimeout)
+	}
+}
+
+// Running reports whether the engine is forwarding (not stopping or
+// stopped, including after a fatal error).
+func (e *Engine) Running() bool { return !e.stopping.Load() }
+
+// Done is closed when the engine has fully stopped.
+func (e *Engine) Done() <-chan struct{} { return e.done }
+
+// NetworkChanged closes every upstream connection so that the apps
+// reconnect on the new network.
+func (e *Engine) NetworkChanged() {
+	if e.stopping.Load() {
+		return
+	}
+	e.st.ResetUpstream()
+}
+
+// Stats returns a snapshot of the counters.
+func (e *Engine) Stats() Stats {
+	c := &e.cnt
+	return Stats{
+		UptimeMs:          time.Since(e.started).Milliseconds(),
+		TCPActive:         c.TCPActive.Load(),
+		UDPActive:         c.UDPActive.Load(),
+		TCPOpened:         c.TCPOpened.Load(),
+		UDPOpened:         c.UDPOpened.Load(),
+		BytesUp:           c.BytesUp.Load(),
+		BytesDown:         c.BytesDown.Load(),
+		DialErrors:        c.DialErrors.Load(),
+		ProtectErrors:     c.ProtectErrors.Load(),
+		UDPDropped:        c.UDPDropped.Load(),
+		NonUnicastDropped: c.NonUnicastDropped.Load(),
+	}
+}

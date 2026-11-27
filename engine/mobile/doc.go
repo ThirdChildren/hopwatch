@@ -19,7 +19,9 @@
 //
 //   - File descriptor ownership: [Start] takes ownership of tunFd (the app
 //     obtains it with ParcelFileDescriptor.detachFd()) and always closes it,
-//     even when it returns an error. The app never closes it.
+//     even when it returns an error. The app never closes it. The engine
+//     switches the fd to non-blocking mode itself and polls it (gVisor
+//     fdbased), so VpnService.Builder.setBlocking is not needed.
 //   - [Start] does not block: it sets up the stack, starts the goroutines and
 //     returns. It fails if the engine is already running or the
 //     configuration is invalid.
@@ -36,6 +38,9 @@
 //   - [EventSink.OnEvents] receives batched events as a JSON array. In api.1
 //     the only event is engine_error. The app must only enqueue the payload
 //     and return: no heavy work on the calling thread.
+//   - A TUN read or write failure is fatal: the engine emits
+//     engine_error with fatal=true and stops by itself ([IsRunning] turns
+//     false). The app then calls [Stop], which stays idempotent.
 //   - [OnNetworkChanged] closes every upstream connection (RST to TCP apps,
 //     UDP associations dropped) so that apps reconnect on the new network.
 //   - The app calls Start, Stop and Stats from a background dispatcher

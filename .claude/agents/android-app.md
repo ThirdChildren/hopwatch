@@ -11,8 +11,9 @@ Leggi `CLAUDE.md`, `docs/ARCHITECTURE.md`, `docs/ENGINE_API.md`, `docs/DATA_MODE
 
 ## Responsabilità principali
 - **`HopVpnService`** (`android/app`):
-  - `VpnService.Builder`: indirizzo `10.111.222.1/30` più l'IPv6 ULA `fd00:6877::1/126`; route `0.0.0.0/0` e `::/0`; DNS fittizio `10.111.222.2` **solo da M1** (in M0 nessun `addDnsServer`, ADR-013); `setMtu(1500)`; `setBlocking`: probabilmente non serve, perché `fdbased` di gVisor mette il fd in modalità non bloccante (da confermare nel codice al passo P5 di M0); `setMetered(false)`; `addDisallowedApplication` solo se l'utente lo chiede per app specifiche.
-  - Passa il fd a Go con `detachFd()`.
+  - `VpnService.Builder`: indirizzo `10.111.222.1/30` più l'IPv6 ULA `fd00:6877::1/126`; route `0.0.0.0/0` e `::/0`; DNS fittizio `10.111.222.2` **solo da M1** (in M0 nessun `addDnsServer`, ADR-013); `setMtu(1500)`; **non chiamare `setBlocking`**: non serve (confermato in P5 di M0, `docs/plans/M0.md` §5). `establish()` restituisce già un fd non bloccante, e comunque `fdbased.New` di gVisor lo rimette in `O_NONBLOCK` e fa il poll con `ppoll` più un eventfd di stop; `setMetered(false)`; `addDisallowedApplication` solo se l'utente lo chiede per app specifiche.
+  - Passa il fd a Go con `detachFd()`. Da lì il fd è del motore, che lo chiude sempre, anche quando `start` fallisce: Kotlin non lo chiude mai.
+  - `engine_error` con `fatal: true` (TUN in errore): il motore si è già fermato da solo (`isRunning()` è `false`). Kotlin ferma la VPN e chiama comunque `stop()`, che è idempotente, da `Dispatchers.IO`, mai dentro `onEvents`.
   - Implementa `Controller`: `protect(fd)` → `VpnService.protect`; `ownerUid(...)` → `ConnectivityManager.getConnectionOwnerUid(...)`, con mappatura UID → package/label/profilo via `PackageManager` e cache.
   - Gestisce `onRevoke()`, il riavvio e il cambio di rete (`ConnectivityManager.NetworkCallback` → `Engine.OnNetworkChanged`).
 - **Foreground service e notifica persistente** con contatori. Con target ≥ 34 dichiara il tipo di servizio; verifica nella documentazione se `systemExempted` è ammesso per le app VPN, altrimenti usa `specialUse` con la motivazione.

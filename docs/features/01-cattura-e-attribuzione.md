@@ -12,7 +12,7 @@ Vedere ogni connessione IP del profilo corrente con app, destinazione, nome, vol
 
 ## Design tecnico
 - Builder VPN: vedi `.claude/agents/android-app.md`. Il DNS fittizio `10.111.222.2` forza le query delle app verso il motore (da M1).
-- **M0 (solo forwarding, piano in `docs/plans/M0.md`)**: nessun `addDnsServer`, le query DNS passano come traffico normale (ADR-013); TCP "dial-first" con RST se l'upstream fallisce (ADR-012); UDP con un socket upstream per 5-tupla (ADR-019); l'app non si esclude dalla propria VPN (ADR-014); foreground service `systemExempted` (ADR-011); ICMP non inoltrato e nessuna risposta sintetica agli echo.
+- **M0 (solo forwarding, piano in `docs/plans/M0.md`)**: nessun `addDnsServer`, le query DNS passano come traffico normale (ADR-013); TCP "dial-first" con RST se l'upstream fallisce (ADR-012); UDP con un socket upstream per 5-tupla (ADR-019); l'app non si esclude dalla propria VPN (ADR-014); foreground service `systemExempted` (ADR-011); ICMP non inoltrato e nessuna risposta sintetica agli echo; multicast e broadcast scartati (`nonUnicastDropped`). Dettagli dell'implementazione in ADR-027: timeout di inattività 2 h per TCP e 60 s per UDP (10 s sulla porta 53), al massimo 4096 associazioni UDP, errore fatale del TUN → `engine_error` e stop. Tutti i socket in uscita passano da `internal/upstream` e sono protetti prima di `connect()` (ADR-028).
 - **UID**: `getConnectionOwnerUid(proto, local, remote)` con local = IP/porta sorgente dell'app nel TUN e remote = destinazione originale. Cache per flusso. Per UDP lo si chiama sul primo pacchetto.
 - **Dominio**, in ordine di affidabilità:
   1. SNI dal TLS ClientHello (TCP);
