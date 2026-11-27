@@ -832,3 +832,71 @@ func BenchmarkTCPForward(b *testing.B) {
 		b.Fatalf("server received %d bytes", n)
 	}
 }
+
+// lockCheckLink stands in for fdbased: detaching it waits for its
+// dispatcher, and that dispatcher needs the stack mutex for reading, as
+// fdbased's inline delivery does when it answers a segment of an aborted
+// flow with a RST (replyWithReset -> FindNICNameFromID).
+type lockCheckLink struct {
+	*channel.Endpoint
+	s *gstack.Stack
+
+	mu       sync.Mutex
+	attached bool
+	detaches int
+	blocked  bool
+}
+
+func (l *lockCheckLink) Attach(d gstack.NetworkDispatcher) {
+	l.mu.Lock()
+	wasAttached := l.attached
+	l.attached = d != nil
+	s := l.s
+	l.mu.Unlock()
+	if d == nil && wasAttached {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = s.FindNICNameFromID(nicID)
+		}()
+		blocked := false
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			blocked = true // the stack mutex is held by the detacher
+		}
+		l.mu.Lock()
+		l.detaches++
+		l.blocked = l.blocked || blocked
+		l.mu.Unlock()
+	}
+	l.Endpoint.Attach(d)
+}
+
+// TestCloseDetachesLinkOutsideStackLock is the deterministic version of the
+// CI hang of 2026-11-27 (Stop never returned): Close must stop the link
+// dispatcher before gStack.Destroy, which detaches the link with the stack
+// mutex held.
+func TestCloseDetachesLinkOutsideStackLock(t *testing.T) {
+	link := &lockCheckLink{Endpoint: channel.New(16, 1500, "")}
+	st, err := New(Config{Link: link, Dialer: failDialer{err: syscall.ENETUNREACH}, Counters: &Counters{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link.mu.Lock()
+	link.s = st.s
+	link.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := st.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	if link.detaches != 1 {
+		t.Errorf("link detached %d times, want 1", link.detaches)
+	}
+	if link.blocked {
+		t.Error("the link was detached while the gVisor stack mutex was held: an inline dispatcher would deadlock")
+	}
+}

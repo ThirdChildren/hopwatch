@@ -89,6 +89,7 @@ func (c *Config) setDefaults() {
 type Stack struct {
 	cfg   Config
 	s     *gstack.Stack
+	link  *filterLink
 	log   *slog.Logger
 	cnt   *Counters
 	epoch time.Time
@@ -137,6 +138,9 @@ func New(cfg Config) (*Stack, error) {
 
 	if err := st.configure(); err != nil {
 		st.genCancel()
+		if st.link != nil {
+			st.link.detach()
+		}
 		s.Destroy()
 		return nil, err
 	}
@@ -172,6 +176,7 @@ func (st *Stack) configure() error {
 	if err := s.CreateNICWithOptions(nicID, link, gstack.NICOptions{Name: "tun"}); err != nil {
 		return fmt.Errorf("stack: create nic: %s", err)
 	}
+	st.link = link
 	if err := s.SetPromiscuousMode(nicID, true); err != nil {
 		return fmt.Errorf("stack: promiscuous mode: %s", err)
 	}
@@ -261,8 +266,8 @@ func (st *Stack) snapshotLocked() ([]*tcpFlow, []*udpAssoc) {
 	return flows, assocs
 }
 
-// Close aborts every flow, destroys the gVisor stack (which detaches the
-// link endpoint and stops its dispatcher) and waits for the forwarder
+// Close detaches the link endpoint (stopping its dispatcher), aborts every
+// flow, destroys the gVisor stack and waits for the forwarder
 // goroutines until ctx is done. It is idempotent; later calls only wait.
 func (st *Stack) Close(ctx context.Context) error {
 	st.closeOnce.Do(func() {
@@ -272,6 +277,14 @@ func (st *Stack) Close(ctx context.Context) error {
 		flows, assocs := st.snapshotLocked()
 		st.mu.Unlock()
 		close(st.sweepStop)
+		// Stop the inbound dispatcher first, while no gVisor lock is held.
+		// gStack.Destroy would otherwise detach the link from inside
+		// Stack.Wait with the stack mutex held, and wait for a dispatcher
+		// that may be delivering a packet inline and need that same mutex
+		// for a read lock (e.g. a RST for a segment of a just-aborted flow:
+		// replyWithReset -> FindRoute/FindNICNameFromID). That deadlock hung
+		// Stop forever under load (ADR-027, point 9).
+		st.link.detach()
 		for _, f := range flows {
 			f.abort()
 		}

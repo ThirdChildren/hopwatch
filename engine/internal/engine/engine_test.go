@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -136,9 +137,22 @@ func newHarness(t *testing.T, cfg Config, ctrl *fakeController) *harness {
 	return h
 }
 
+// stop calls Stop and, if it times out, fails with the stacks of every
+// goroutine so that a teardown deadlock can be diagnosed from a CI log.
+func stop(t testing.TB, e *Engine) {
+	t.Helper()
+	if err := e.Stop(); err != nil {
+		buf := make([]byte, 1<<20)
+		buf = buf[:runtime.Stack(buf, true)]
+		t.Fatalf("Stop: %v\n--- goroutines ---\n%s", err, buf)
+	}
+}
+
 func (h *harness) cleanup() {
-	if err := h.eng.Stop(); err != nil {
-		h.t.Errorf("Stop: %v", err)
+	if h.t.Failed() {
+		_ = h.eng.Stop()
+	} else {
+		stop(h.t, h.eng)
 	}
 	h.app.Close()
 	_ = unix.Close(h.appFd)
@@ -231,9 +245,7 @@ func TestStopClosesFdAndGoroutines(t *testing.T) {
 	roundTrip(t, u, "open")
 
 	start := time.Now()
-	if err := h.eng.Stop(); err != nil {
-		t.Fatalf("Stop: %v", err)
-	}
+	stop(t, h.eng)
 	t.Logf("Stop took %v", time.Since(start))
 	if h.eng.Running() {
 		t.Error("Running() = true after Stop")

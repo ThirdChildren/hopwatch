@@ -37,6 +37,15 @@ func newFilterLink(child stack.LinkEndpoint, c *Counters, onWriteError func(tcpi
 	return f
 }
 
+// detach stops inbound delivery and waits until the child's dispatcher has
+// exited (fdbased.Attach(nil) waits for its read loop). It must be called
+// without holding any gVisor stack lock: with a single fdbased processor
+// the dispatcher delivers packets inline and may need the stack mutex. The
+// later Attach(nil) done by the stack when it removes the NIC is a no-op.
+func (f *filterLink) detach() {
+	f.Endpoint.Attach(nil)
+}
+
 // DeliverNetworkPacket implements stack.NetworkDispatcher.
 func (f *filterLink) DeliverNetworkPacket(protocol tcpip.NetworkProtocolNumber, pkt *stack.PacketBuffer) {
 	if !unicastDestination(pkt) {
