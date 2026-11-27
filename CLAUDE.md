@@ -81,7 +81,7 @@ hopwatch/
 
 ## Comandi
 
-Tenerli allineati qui. Motore Go (P1 di M0), Android (P2) e CI (P3) sono coperti; i dataset arrivano con P4.
+Tenerli allineati qui. Motore Go (P1 di M0), Android (P2), CI (P3), dataset (P4) e VpnService (P6) sono coperti.
 
 ```bash
 # Motore Go (target del Makefile alla radice; `make help` li elenca)
@@ -95,7 +95,7 @@ make check-paths   # $HOME/nome utente in engine.aar e negli APK: avviso (debug)
                    #   che esige anche la presenza di engine.aar, app-debug.apk e app-release-unsigned.apk)
                    #   eccezioni esatte e motivate in scripts/check-paths.allow (mai per $HOME)
 make test-scripts  # autotest di check-paths su archivi sintetici (identità finta, es. utente `runner` della CI)
-make ci            # test-scripts, test-engine, engine, check-16k, test-android, apk, apk-release,
+make ci            # test-scripts, test-geodata, test-engine, engine, check-16k, test-android, apk, apk-release,
                    #   poi check-paths strict. Stessi passi in locale e in CI (.github/workflows/ci.yml esegue solo questo)
 make lint-workflows  # actionlint v1.7.12 (in .tools/bin) su .github/workflows; non fa parte di make ci
 cd engine && go test -run=^$ -fuzz=FuzzParseConfig -fuzztime=30s ./internal/engine   # fuzzing della config
@@ -111,8 +111,16 @@ make engine ANDROID_HOME=/opt/android-sdk JAVA17_HOME=/opt/jdk-17
 # Riprodurre in locale le condizioni della CI:
 #   env -u JAVA17_HOME JAVA_HOME_17_X64=<jdk17> ANDROID_HOME=<sdk> make ci
 
-# Dataset (DB-IP Lite, Natural Earth, PeeringDB IXP) — da creare in P4
-make geodata       # scarica in data/ e copia in android/app/src/main/assets/
+# Dataset (DB-IP Lite country + ASN, Natural Earth 1:50m), solo sulla macchina di sviluppo; la CI non li scarica
+make geodata                       # data/geodata.lock -> cache data/cache/sha256/<sha>/ -> android/app/src/main/assets/geo/
+                                   #   riscarica se manca o lo SHA-256 non coincide; tutto o niente, exit != 0 su mismatch
+make geodata-update MONTH=2026-12  # sposta le righe DB-IP al mese indicato: stampa SHA1 del .mmdb decompresso
+                                   #   (= SHA1SUM della pagina DB-IP) e SHA-256 del .gz, riscrive il lock solo dopo `y`.
+                                   #   DB-IP tiene online solo il mese corrente e il precedente (404 -> geodata-update)
+make test-geodata  # autotest offline di data/fetch-geodata.sh (server locale su 127.0.0.1, file sintetici); in make ci
+make lint-scripts  # shellcheck v0.11.0 (SHA-256 fissato, in .tools/bin) su data/*.sh e scripts/*.sh; non fa parte di make ci
+# Dopo `make geodata`, `make apk` include i DB negli asset (APK ~+10,8 MB); senza asset la build funziona uguale.
+# PeeringDB non si usa: l'AUP vieta la ridistribuzione senza approvazione (ADR-031).
 
 # Android (Gradle con JAVA_HOME=$JAVA17_HOME come in CI; moduli con jvmToolchain(17))
 make test-android  # ./gradlew testDebugUnitTest lint ktlintCheck (serve engine.aar: `make engine`)
@@ -123,10 +131,14 @@ make apk-release   # make engine, poi :app:assembleRelease -> .../apk/release/ap
 make install       # adb install -r dell'APK debug (ANDROID_SERIAL per scegliere il device)
 make test-android GRADLE_FLAGS=--offline            # flag extra per Gradle
 cd android && ./gradlew ktlintFormat                # corregge lo stile Kotlin (.editorconfig)
-cd android && ./gradlew connectedDebugAndroidTest   # serve un device/emulatore (da P6)
+# Test strumentale della VPN (fuori da make ci, serve un emulatore; docs/TESTING.md)
+python3 -m http.server 8765 --bind 127.0.0.1            # sull'host: 10.0.2.2:8765 dall'emulatore
+cd android && ./gradlew connectedDebugAndroidTest       # -Pandroid.testInstrumentationRunnerArguments.hostHttpPort=<porta>
+                                                        #   disinstalla l'app alla fine
+adb shell dumpsys activity service dev.hopwatch/.vpn.HopVpnService   # stato + contatori del motore (niente IP)
 # Dipendenze nuove o aggiornate: rigenerare i checksum (gradle/verification-metadata.xml) con
 #   cd android && ./gradlew --write-verification-metadata sha256 --no-configuration-cache --rerun-tasks \
-#     help testDebugUnitTest lint ktlintCheck assembleDebug assembleRelease
+#     help testDebugUnitTest lint ktlintCheck assembleDebug assembleRelease assembleDebugAndroidTest
 # Lanciando ./gradlew a mano con un JDK diverso dal 17, Gradle trova il toolchain 17 da
 # JAVA17_HOME o JAVA_HOME_17_X64 (gradle.properties); non lo scarica mai.
 ```
@@ -146,7 +158,11 @@ cd android && ./gradlew connectedDebugAndroidTest   # serve un device/emulatore 
 - **Una VPN per profilo**: ogni profilo utente Android ha la sua VPN. L'app va installata e avviata in ciascun profilo da monitorare.
 - **Connectivity check di GrapheneOS**: sono l'unica connessione di default dell'OS che **non** passa dalla VPN. Non le vedremo mai; dirlo nella UI.
 - **Traceroute senza root**: UDP con `IP_TTL` crescente e `IP_RECVERR` + `MSG_ERRQUEUE` (come `tracepath`). Da validare sul Pixel.
-- **Foreground service**: con target ≥ 34 va dichiarato il tipo. Verificare `systemExempted` (ammesso per app VPN) vs `specialUse`.
+- **Foreground service**: con target ≥ 34 va dichiarato il tipo: `systemExempted` (ammesso per le app VPN; verificato su emulatore API 37, `types=0x00000400`; l'avvio da always-on al boot va verificato sul Pixel).
+- **Lint `ForegroundServicePermission` su `systemExempted`**: falso positivo per le app VPN (soppresso con `tools:ignore` motivato nel manifest). Il sistema accetta l'app op `ACTIVATE_VPN`; non aggiungere permessi di sveglie esatte.
+- **Android 17, rete locale** (ADR-033): con targetSdk 37 i socket upstream (UID di HopWatch) verso la LAN richiedono `ACCESS_LOCAL_NETWORK`; senza, il TCP va in timeout e l'UDP dà `EPERM`, per tutte le app dietro la VPN.
+- **DNS senza `addDnsServer`** (ADR-034): le query non entrano nel TUN (`netd` usa la rete sottostante). Per vedere o intercettare il DNS serve il DNS fittizio; con l'upstream WireGuard senza DNS fittizio il DNS uscirebbe fuori dal tunnel.
+- **Builder**: mai `setBlocking` (il motore mette `O_NONBLOCK`); fd passato con `detachFd()`, lo chiude sempre il motore.
 - **gomobile**: supporta solo tipi semplici. Per gli eventi passare `[]byte` (protobuf o JSON) a batch, non struct o slice.
 
 ---
