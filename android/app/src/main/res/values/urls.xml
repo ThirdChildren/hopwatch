@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Links of the About screen (docs/DATA_SOURCES.md). They open in the
+     browser only when the user taps them; the app itself fetches nothing. -->
+<resources>
+    <string name="url_source" translatable="false">https://github.com/ThirdChildren/hopwatch</string>
+    <string name="url_gpl3" translatable="false">https://www.gnu.org/licenses/gpl-3.0.html</string>
+    <string name="url_dbip" translatable="false">https://db-ip.com</string>
+    <string name="url_cc_by_4" translatable="false">https://creativecommons.org/licenses/by/4.0/</string>
+    <string name="url_natural_earth" translatable="false">https://www.naturalearthdata.com</string>
+    <string name="url_apache2" translatable="false">https://www.apache.org/licenses/LICENSE-2.0</string>
+    <string name="url_go_license" translatable="false">https://go.dev/LICENSE</string>
+</resources>

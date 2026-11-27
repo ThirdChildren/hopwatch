@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.hopwatch.vpn
+
+import android.Manifest
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.VpnService
+import android.os.Build
+import android.util.Log
+import dev.hopwatch.AppGraph
+import dev.hopwatch.HopWatchApplication
+import dev.hopwatch.MainActivity
+import dev.hopwatch.R
+import dev.hopwatch.core.engine.EngineConfig
+import dev.hopwatch.core.engine.EngineState
+import dev.hopwatch.core.engine.StartResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.FileDescriptor
+import java.io.PrintWriter
+
+/**
+ * Minimal VPN of M0 (docs/plans/M0.md, P6): a TUN with default routes for
+ * IPv4 and IPv6 handed to the Go engine, which forwards every TCP/UDP flow
+ * through protected sockets. No analysis yet.
+ *
+ * Lifecycle (main thread):
+ * - start: [ACTION_START] from the app, or `android.net.VpnService` from the
+ *   system (always-on VPN). Consent is checked first (`prepare() == null`),
+ *   then the service enters the foreground (`systemExempted`, ADR-011), then
+ *   the engine starts on [Dispatchers.IO] with the detached TUN fd.
+ * - stop: [ACTION_STOP], [onRevoke], a fatal engine error or [onDestroy].
+ *   `EngineClient.stop()` → `stopForeground` → `stopSelf`. The engine owns
+ *   and closes the fd: the service never does.
+ */
+class HopVpnService : VpnService() {
+    private lateinit var graph: AppGraph
+    private lateinit var controller: VpnController
+    private lateinit var networkMonitor: NetworkMonitor
+    private val serviceJob = SupervisorJob()
+    private val scope = CoroutineScope(serviceJob + Dispatchers.Main.immediate)
+
+    // The session name is shown by the system VPN dialog and settings.
+    private val tunConfig by lazy { TunConfig.m0(session = getString(R.string.app_name)) }
+
+    // Main thread only.
+    private var session: Job? = null
+    private var stopping = false
+
+    override fun onCreate() {
+        super.onCreate()
+        graph = (application as HopWatchApplication).graph
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        controller = VpnController(this, connectivity)
+        networkMonitor = NetworkMonitor(connectivity) { graph.engineClient.onNetworkChanged() }
+    }
+
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int,
+    ): Int {
+        when (intent?.action) {
+            ACTION_STOP -> stopVpn(VpnState.Off)
+            // ACTION_START from the app, SERVICE_INTERFACE from always-on VPN.
+            else -> startVpn()
+        }
+        // After a crash only the always-on VPN restarts the service (docs/plans/M0.md §5).
+        return START_NOT_STICKY
+    }
+
+    override fun onRevoke() {
+        // Another VPN app took over, or the user disconnected from Settings.
+        // Not calling super: it would stopSelf() before the engine is stopped.
+        stopVpn(VpnState.Off)
+    }
+
+    override fun onDestroy() {
+        if (!stopping) {
+            stopping = true
+            networkMonitor.stop()
+            graph.vpnState.set(VpnState.Stopping)
+            val client = graph.engineClient
+            val state = graph.vpnState
+            val controller = controller
+            graph.appScope.launch {
+                client.stop()
+                controller.detach()
+                state.set(VpnState.Off)
+            }
+        }
+        serviceJob.cancel()
+        super.onDestroy()
+    }
+
+    /**
+     * `adb shell dumpsys activity service dev.hopwatch/.vpn.HopVpnService`:
+     * VPN state and engine counters (A11 in docs/plans/M0.md: protectErrors,
+     * dialErrors). Counters only, never addresses or app names. dumpsys needs
+     * the DUMP permission (adb shell), and runs on a binder thread.
+     */
+    override fun dump(
+        fd: FileDescriptor?,
+        writer: PrintWriter,
+        args: Array<out String>?,
+    ) {
+        writer.println("state: ${graph.vpnState.state.value}")
+        writer.println("engine: ${graph.engineClient.state.value}")
+        val stats = runBlocking { withTimeoutOrNull(DUMP_TIMEOUT_MS) { graph.engineClient.stats() } }
+        writer.println("stats: $stats")
+    }
+
+    private fun startVpn() {
+        if (session != null || stopping) return
+        if (prepare(this) != null) {
+            finishWithoutEngine(VpnState.Error(VpnError.CONSENT_MISSING))
+            return
+        }
+        // GrapheneOS "Network" permission: without it the engine's own sockets fail.
+        if (checkSelfPermission(Manifest.permission.INTERNET) != PackageManager.PERMISSION_GRANTED) {
+            finishWithoutEngine(VpnState.Error(VpnError.NETWORK_PERMISSION_DENIED))
+            return
+        }
+        graph.notifications.cancelError()
+        graph.vpnState.set(VpnState.Starting)
+        enterForeground(showStopAction = !isAlwaysOn())
+        session = scope.launch { runSession() }
+    }
+
+    private suspend fun runSession() {
+        val result =
+            graph.engineClient.start(EngineConfig(mtu = tunConfig.mtu), controller, ::establishTun)
+        val runId =
+            when (result) {
+                is StartResult.Started -> result.runId
+                is StartResult.Incompatible -> return stopVpn(VpnState.Error(VpnError.ENGINE_INCOMPATIBLE))
+                StartResult.Unavailable -> return stopVpn(VpnState.Error(VpnError.ENGINE_UNAVAILABLE))
+                StartResult.Failed -> return stopVpn(VpnState.Error(VpnError.ENGINE_START_FAILED))
+                StartResult.TunUnavailable -> {
+                    val reason = if (prepare(this) != null) VpnError.CONSENT_MISSING else VpnError.TUN_FAILED
+                    return stopVpn(VpnState.Error(reason))
+                }
+            }
+        val alwaysOn = isAlwaysOn()
+        graph.vpnState.set(VpnState.On(alwaysOn = alwaysOn, lockdown = isLockdownEnabled()))
+        graph.notifications.showStatus(showStopAction = !alwaysOn)
+        networkMonitor.start(scope)
+
+        val failure =
+            graph.engineClient.state
+                .filterIsInstance<EngineState.Failed>()
+                .first { it.runId == runId }
+        Log.w(TAG, "engine stopped by a fatal error: ${failure.code}")
+        if (prepare(this) != null) {
+            // The TUN died because the VPN was taken away, not because of a bug.
+            stopVpn(VpnState.Off)
+        } else {
+            graph.notifications.showEngineFailure(failure.code)
+            stopVpn(VpnState.Error(VpnError.ENGINE_FAILED, failure.code))
+        }
+    }
+
+    /** Runs on Dispatchers.IO, inside EngineClient.start. Returns a detached fd, owned by the engine. */
+    private fun establishTun(): Int? =
+        try {
+            val builder = Builder()
+            tunConfig.applyTo(BuilderAdapter(builder))
+            builder.setConfigureIntent(configureIntent())
+            builder.establish()?.detachFd()
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "establish failed", e)
+            null
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "establish failed", e)
+            null
+        } catch (e: SecurityException) {
+            Log.w(TAG, "establish failed", e)
+            null
+        }
+
+    private fun stopVpn(final: VpnState) {
+        if (stopping) return
+        stopping = true
+        networkMonitor.stop()
+        session?.cancel()
+        graph.vpnState.set(VpnState.Stopping)
+        val client = graph.engineClient
+        graph.appScope.launch {
+            client.stop()
+            withContext(Dispatchers.Main) {
+                controller.detach()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                graph.vpnState.set(final)
+            }
+        }
+    }
+
+    private fun finishWithoutEngine(state: VpnState) {
+        graph.vpnState.set(state)
+        stopSelf()
+    }
+
+    /**
+     * ADR-011: `startService` + `startForeground` after consent, inside a
+     * try/catch. If the system refuses, the VPN keeps running as a service
+     * bound by the system, without our notification.
+     */
+    private fun enterForeground(showStopAction: Boolean) {
+        val notification = graph.notifications.status(showStopAction)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    VpnNotifications.ID_STATUS,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED,
+                )
+            } else {
+                startForeground(VpnNotifications.ID_STATUS, notification)
+            }
+        } catch (e: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException (API 31+) and
+            // ForegroundServiceTypeNotAllowedException (API 34+).
+            Log.w(TAG, "startForeground refused", e)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "startForeground refused", e)
+        }
+    }
+
+    private fun configureIntent(): PendingIntent =
+        PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+    private class BuilderAdapter(
+        private val builder: Builder,
+    ) : TunBuilder {
+        override fun setSession(session: String) {
+            builder.setSession(session)
+        }
+
+        override fun setMtu(mtu: Int) {
+            builder.setMtu(mtu)
+        }
+
+        override fun addAddress(prefix: IpPrefix) {
+            builder.addAddress(prefix.address, prefix.prefixLength)
+        }
+
+        override fun addRoute(prefix: IpPrefix) {
+            builder.addRoute(prefix.address, prefix.prefixLength)
+        }
+
+        override fun addDnsServer(address: String) {
+            builder.addDnsServer(address)
+        }
+
+        override fun setMetered(metered: Boolean) {
+            builder.setMetered(metered)
+        }
+    }
+
+    companion object {
+        const val ACTION_START = "dev.hopwatch.action.START_VPN"
+        const val ACTION_STOP = "dev.hopwatch.action.STOP_VPN"
+
+        /** Set by the app's start button; absent when the system starts the service (always-on VPN). */
+        const val EXTRA_FROM_APP = "fromApp"
+        private const val TAG = "HopVpnService"
+        private const val DUMP_TIMEOUT_MS = 2_000L
+    }
+}

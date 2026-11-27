@@ -3,9 +3,25 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- No permissions in P2: the VPN permissions arrive with HopVpnService (P6). -->
+    <!-- docs/plans/M0.md, P6a. INTERNET: the engine's protected upstream
+         sockets. ACCESS_NETWORK_STATE: NetworkCallback for the underlying
+         network. FOREGROUND_SERVICE(_SYSTEM_EXEMPTED): persistent VPN
+         notification; systemExempted is allowed for VPN apps (ADR-011).
+         POST_NOTIFICATIONS: status and error notifications (optional, the VPN
+         works without it). ACCESS_LOCAL_NETWORK (runtime, Android 17+ with
+         targetSdk 37, "Nearby devices" group): the upstream sockets belong to
+         HopWatch, so without it every app loses the LAN (router, printers)
+         while the VPN is on; ignored by older Android versions. No
+         QUERY_ALL_PACKAGES before M1, no location. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <application
+        android:name=".HopWatchApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
@@ -17,14 +33,35 @@
 
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
-        <!-- Only the launcher Activity is exported (docs/plans/M0.md, P2). The
+        <!-- Exported only to the system: BIND_VPN_SERVICE is held by the
+             platform alone. Started with startService (ADR-011); always-on VPN
+             starts it with the android.net.VpnService action.
+             ForegroundServicePermission: lint only knows the permission half of
+             the systemExempted policy (SCHEDULE_EXACT_ALARM / USE_EXACT_ALARM).
+             The platform also accepts the ACTIVATE_VPN app op, which the user
+             grants with the VPN consent; the service enters the foreground only
+             after VpnService.prepare() == null. No exact-alarm permission is
+             requested on purpose. -->
+        <service
+            android:name=".vpn.HopVpnService"
+            android:exported="true"
+            android:foregroundServiceType="systemExempted"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            tools:ignore="ForegroundServicePermission">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
+        <!-- Only the launcher Activity and the VPN service are exported. The
              profileinstaller receiver merged from AndroidX is exported (guarded by
              DUMP) and only serves adb/Play profile tooling, which a sideloaded
              app does not need; the profile is still installed at startup.

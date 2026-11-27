@@ -14,6 +14,11 @@ Target: **Pixel con GrapheneOS**, senza Google Play in sandbox (per ora), senza 
 - **Debug wireless** disponibile → Shizuku utilizzabile senza root (va riavviato dopo ogni reboot).
 - **Niente root**: l'app non deve mai richiederlo né suggerirlo (romperebbe il verified boot).
 
+## Da M0 (P6)
+- **Permesso Rete revocato a HopWatch**: la Home e il servizio controllano `checkSelfPermission(INTERNET)`; se è negato la VPN non parte (i socket del motore fallirebbero e il profilo resterebbe senza rete) e la Home offre il link a `ACTION_APPLICATION_DETAILS_SETTINGS`. **Da validare sul Pixel** che `checkSelfPermission` rifletta davvero la revoca del permesso Rete di GrapheneOS.
+- **"VPN sempre attiva" / "Blocca connessioni senza VPN"**: `isAlwaysOn()` e `isLockdownEnabled()` del servizio in esecuzione. Con always-on il pulsante Ferma è disattivato (con la spiegazione) e la notifica non ha l'azione Ferma; con il blocco la Home avverte che fermando HopWatch il telefono resta senza rete. L'avvio dal sistema arriva con l'azione `android.net.VpnService` e passa dallo stesso percorso (`startForeground` con `systemExempted`).
+- **Rete locale (Android 17)**: serve `ACCESS_LOCAL_NETWORK` ("Dispositivi nelle vicinanze"), altrimenti con la VPN attiva nessuna app raggiunge la LAN (vedi scheda 01).
+
 ## Funzionalità specifiche (F13)
 
 1. **Checklist di configurazione** (Impostazioni → "Configura GrapheneOS"):
