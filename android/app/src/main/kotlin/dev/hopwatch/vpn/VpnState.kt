@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.hopwatch.vpn
+
+import dev.hopwatch.core.engine.EngineErrorCode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** State of the VPN shared between [HopVpnService] and the UI. */
+sealed interface VpnState {
+    data object Off : VpnState
+
+    data object Starting : VpnState
+
+    /**
+     * Forwarding. [alwaysOn] and [lockdown] come from `VpnService.isAlwaysOn()`
+     * and `isLockdownEnabled()` (API 29), only readable by the running service.
+     */
+    data class On(
+        val alwaysOn: Boolean,
+        val lockdown: Boolean,
+    ) : VpnState
+
+    /** Engine stop in progress (at most a few seconds). */
+    data object Stopping : VpnState
+
+    data class Error(
+        val reason: VpnError,
+        val engineCode: EngineErrorCode? = null,
+    ) : VpnState
+}
+
+enum class VpnError {
+    /** `VpnService.prepare()` asks for consent again (revoked, or another VPN app took over). */
+    CONSENT_MISSING,
+
+    /** GrapheneOS "Network" permission revoked for HopWatch: its own sockets would fail. */
+    NETWORK_PERMISSION_DENIED,
+
+    /** `Builder.establish()` returned null or failed. */
+    TUN_FAILED,
+
+    /** The engine speaks another API level. */
+    ENGINE_INCOMPATIBLE,
+
+    /** The native library could not be loaded. */
+    ENGINE_UNAVAILABLE,
+
+    /** `start` returned an error. */
+    ENGINE_START_FAILED,
+
+    /** Fatal `engine_error` while running: the VPN was closed. */
+    ENGINE_FAILED,
+}
+
+/** Process-wide holder (no DI in M0, docs/plans/M0.md §2). */
+class VpnStateHolder {
+    private val _state = MutableStateFlow<VpnState>(VpnState.Off)
+    val state: StateFlow<VpnState> = _state.asStateFlow()
+
+    fun set(value: VpnState) {
+        _state.value = value
+    }
+}

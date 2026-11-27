@@ -37,6 +37,10 @@ dependencies {
     compileOnly(files("libs/engine.aar"))
 
     implementation(libs.kotlinx.serialization.json)
+    // EngineClient exposes suspend functions and StateFlow.
+    api(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.turbine)
 }

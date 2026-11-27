@@ -7,4 +7,71 @@
     <string name="home_engine_version">Version: %1$s</string>
     <string name="home_engine_incompatible">Incompatible engine version: %1$s (this app requires api.%2$d).</string>
     <string name="home_engine_unavailable">The network engine could not be loaded.</string>
+
+    <string name="home_vpn_title">Local VPN</string>
+    <string name="home_vpn_off">Off. App traffic does not go through HopWatch.</string>
+    <string name="home_vpn_starting">Starting…</string>
+    <string name="home_vpn_on">On: all traffic of this profile goes through the HopWatch engine.</string>
+    <string name="home_vpn_stopping">Stopping…</string>
+    <string name="home_vpn_start">Start</string>
+    <string name="home_vpn_stop">Stop</string>
+    <string name="home_vpn_always_on">\"Always-on VPN\" is set for HopWatch: to stop it, turn that off in Settings → Network &amp; internet → VPN.</string>
+    <string name="home_vpn_lockdown">\"Block connections without VPN\" is on: if you stop HopWatch the phone has no network.</string>
+    <string name="home_vpn_consent_denied">Without the VPN consent HopWatch cannot see any traffic.</string>
+    <string name="home_vpn_network_denied">The Network permission of HopWatch is revoked: without network access the engine cannot forward the traffic of other apps. Grant it in the app settings.</string>
+    <string name="home_vpn_local_network_denied">The \"Nearby devices\" (local network) permission is not granted: while HopWatch is on no app can reach devices on the local network (router, printers, TVs). The internet works.</string>
+    <string name="home_vpn_open_app_settings">Open app settings</string>
+
+    <string name="vpn_error_consent">The VPN was closed: the consent was revoked or another VPN app took over.</string>
+    <string name="vpn_error_network_permission">The VPN did not start: the Network permission of HopWatch is revoked.</string>
+    <string name="vpn_error_tun">The VPN did not start: the system did not create the network interface.</string>
+    <string name="vpn_error_incompatible">The VPN did not start: the network engine is not compatible with this app version.</string>
+    <string name="vpn_error_unavailable">The VPN did not start: the network engine could not be loaded.</string>
+    <string name="vpn_error_start">The VPN did not start: the network engine refused to start.</string>
+    <string name="vpn_error_engine_tun">The VPN was closed: the VPN interface stopped working. You can start it again.</string>
+    <string name="vpn_error_engine">The VPN was closed because of an internal error of the network engine. You can start it again.</string>
+
+    <string name="home_stats_title">Traffic</string>
+    <string name="home_stats_connections">Active connections: %1$d TCP, %2$d UDP</string>
+    <string name="home_stats_bytes">Sent %1$s · received %2$s</string>
+    <string name="home_stats_protect_errors">Unprotected sockets: %1$d. Please report it: there may be a routing loop.</string>
+
+    <string name="home_limits_title">What HopWatch cannot see</string>
+    <string name="home_limits_connectivity_check">GrapheneOS connectivity checks: they are the only system connection that bypasses the VPN.</string>
+    <string name="home_limits_profiles">Traffic of other user profiles: each profile has its own VPN, so HopWatch must be installed and started in each one.</string>
+    <string name="home_limits_carrier">Carrier calls and SMS (VoLTE included) and the location derived from cell towers.</string>
+    <string name="home_limits_before_start">Traffic before the VPN starts: turn on \"Always-on VPN\" and \"Block connections without VPN\".</string>
+    <string name="home_limits_ping">In this version ping (ICMP) is not forwarded: it gets no reply while HopWatch is on.</string>
+    <string name="home_about">About and licenses</string>
+
+    <string name="notification_channel_status">VPN status</string>
+    <string name="notification_channel_status_description">Persistent notification while HopWatch forwards traffic.</string>
+    <string name="notification_channel_errors">VPN errors</string>
+    <string name="notification_channel_errors_description">Alerts when the HopWatch VPN stops because of an error.</string>
+    <string name="notification_status_title">HopWatch is on</string>
+    <string name="notification_status_text">The traffic of this profile goes through the local VPN.</string>
+    <string name="notification_action_stop">Stop</string>
+    <string name="notification_error_title">HopWatch stopped</string>
+    <string name="notification_error_tun">The VPN interface stopped working and the VPN was closed. Open HopWatch to start it again.</string>
+    <string name="notification_error_engine">Internal error of the network engine: the VPN was closed. Open HopWatch to start it again.</string>
+
+    <string name="about_title">About</string>
+    <string name="about_back">Back</string>
+    <string name="about_privacy">HopWatch only analyses connection metadata and sends nothing off the phone: no telemetry, analytics or crash reports.</string>
+    <string name="about_project_title">HopWatch</string>
+    <string name="about_project_body">Free software, released under the GNU GPL version 3 or later (GPL-3.0-or-later), without any warranty.</string>
+    <string name="about_project_source">Source code</string>
+    <string name="about_project_license">GPL-3.0 license text</string>
+    <string name="about_data_title">Data</string>
+    <string name="about_dbip_body">IP to Country Lite and IP to ASN Lite databases by DB-IP.com, licensed under Creative Commons Attribution 4.0 International (CC BY 4.0). The files are included unmodified, only decompressed, and are provided as is, without warranties.</string>
+    <string name="about_cc_by_link">CC BY 4.0 license</string>
+    <string name="about_natural_earth_body">Country borders: Natural Earth, public domain.</string>
+    <string name="about_components_title">Open source components</string>
+    <string name="about_gvisor">gVisor netstack: Apache License 2.0</string>
+    <string name="about_go">Go and the golang.org/x modules (sys, mobile and others): 3-clause BSD license</string>
+    <string name="about_btree">google/btree: Apache License 2.0</string>
+    <string name="about_androidx">AndroidX, Jetpack Compose and Material 3: Apache License 2.0</string>
+    <string name="about_kotlin">Kotlin, kotlinx.coroutines and kotlinx.serialization: Apache License 2.0</string>
+    <string name="about_apache_link">Apache License 2.0 text</string>
+    <string name="about_bsd_link">Go BSD license text</string>
 </resources>

@@ -9,9 +9,21 @@
 | Kotlin unit | `android/**/src/test` | `./gradlew testDebugUnitTest` |
 | Room migrazioni | `android/core/data` | `./gradlew :core:data:testDebugUnitTest` |
 | Screenshot (mappa, schermate) | `android/feature/*` | Roborazzi/Paparazzi |
-| Strumentali | emulatore API 34+ | `./gradlew connectedDebugAndroidTest` |
+| Strumentali | emulatore API 29 e ultima stabile (AOSP `default`) | `./gradlew connectedDebugAndroidTest` (fuori da `make ci`, vedi sotto) |
 
 Fixture: `engine/testdata/*.pcap`, generate in un ambiente controllato e senza dati personali. Ogni fixture è descritta in `engine/testdata/README.md`.
+
+### Test strumentale della VPN (M0, P6)
+`android/app/src/androidTest/.../vpn/HopVpnServiceTest.kt`. Non fa parte di `make ci` (serve un emulatore) e si lancia in locale:
+1. Emulatore AOSP senza Google (immagine `default`), headless: `emulator -avd <avd> -no-window -no-audio -no-snapshot -gpu guest` (con la GPU di default l'emulatore va in segfault).
+2. Server HTTP sull'host, raggiungibile dall'emulatore come `10.0.2.2`: `python3 -m http.server 8765 --bind 127.0.0.1` da una directory vuota.
+3. `make apk ENGINE_STAGE=...` (serve `engine.aar`), poi `cd android && ./gradlew connectedDebugAndroidTest` (con `JAVA_HOME` sul JDK 17 e `ANDROID_HOME`). Porta o host diversi: `-Pandroid.testInstrumentationRunnerArguments.hostHttpPort=<porta>` (e `hostHttpHost`).
+
+Il test concede il consenso con `appops set dev.hopwatch ACTIVATE_VPN allow` (equivale al dialogo di sistema), avvia il servizio, verifica che la rete di default del processo sia la VPN, fa un GET HTTP verso l'host attraverso il motore (`tcpOpened` e `bytesDown` crescono, `protectErrors = 0`), ferma la VPN e verifica che la rete torni diretta. Un secondo test verifica che un secondo avvio con la VPN attiva venga ignorato.
+
+**Verifica manuale sull'emulatore** (fatta in P6 su API 29 e 37): VPN avviata dalla Home (sulle immagini API 37 compaiono le richieste di notifiche e "Dispositivi nelle vicinanze"), poi il browser di test dell'immagine (`am start -a android.intent.action.VIEW -n org.chromium.webview_shell/.WebViewBrowserActivity -d https://example.org/`; le immagini AOSP non hanno `curl`, `toybox nc` sì) carica la pagina con la VPN attiva; dopo "Ferma" (dalla Home o dalla notifica) `tun0` sparisce e la pagina si carica direttamente. I contatori del motore, senza indirizzi, si leggono con `adb shell dumpsys activity service dev.hopwatch/.vpn.HopVpnService` (stato, `tcpOpened`, `bytesDown`, `dialErrors`, `protectErrors`).
+
+Nota: su Android 10 (emulatore API 29) un aggiornamento con `adb install -r` da un APK **senza** `INTERNET` (quello di P2) lascia l'app senza rete: `socket()` fallisce con `EPERM` e ogni connessione riceve un RST (`dialErrors` sale). Con una disinstallazione e una nuova installazione funziona. Causa probabile: Android 10 non aggiorna la mappa BPF dei permessi di `netd` quando un aggiornamento aggiunge `INTERNET` (non verificato nel sorgente).
 
 ## Manuali su Pixel / GrapheneOS (checklist per milestone)
 

@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.hopwatch.vpn
+
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.hopwatch.HopWatchApplication
+import dev.hopwatch.core.engine.EngineStats
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.net.InetSocketAddress
+import java.net.Socket
+
+/**
+ * End-to-end test of the M0 VPN on an emulator (docs/plans/M0.md, P6; how to
+ * run it in docs/TESTING.md). It needs an HTTP server on the host, reachable
+ * from the emulator at 10.0.2.2 (instrumentation arguments `hostHttpHost` and
+ * `hostHttpPort`, default 10.0.2.2:8765). The test runs in the app process,
+ * which is not excluded from its own VPN (ADR-014): its socket goes through
+ * the TUN, the engine and a protected upstream socket.
+ */
+class HopVpnServiceTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val graph = (context.applicationContext as HopWatchApplication).graph
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private val host = InstrumentationRegistry.getArguments().getString("hostHttpHost", "10.0.2.2")
+    private val port = InstrumentationRegistry.getArguments().getString("hostHttpPort", "8765").toInt()
+
+    @Before
+    fun grantConsent() {
+        // Same effect as accepting the system consent dialog.
+        shell("appops set ${context.packageName} ACTIVATE_VPN allow")
+        if (Build.VERSION.SDK_INT >= 37) {
+            // Android 17 local network protection: the host (10.0.2.2) is a LAN address.
+            shell("pm grant ${context.packageName} android.permission.ACCESS_LOCAL_NETWORK")
+        }
+        assertNull("consent still required", VpnService.prepare(context))
+    }
+
+    @After
+    fun stopVpn() {
+        if (graph.vpnState.state.value != VpnState.Off) {
+            context.startService(serviceIntent(HopVpnService.ACTION_STOP))
+            awaitState { it == VpnState.Off || it is VpnState.Error }
+        }
+    }
+
+    @Test
+    fun forwardsHttpThroughTheVpnAndStopRestoresTheNetwork() {
+        context.startService(serviceIntent(HopVpnService.ACTION_START))
+        val on = awaitState { it is VpnState.On || it is VpnState.Error }
+        assertTrue("VPN did not start: $on", on is VpnState.On)
+        assertTrue(graph.engineClient.isRunning())
+        awaitCondition("the default network is not the VPN") { defaultNetworkIsVpn() }
+
+        val before = stats()
+        val response = httpGet()
+        assertTrue("unexpected response: ${response.take(40)}", response.startsWith("HTTP/1."))
+
+        val after = stats()
+        assertTrue("TCP flow not forwarded by the engine", after.tcpOpened > before.tcpOpened)
+        assertTrue("no bytes from upstream", after.bytesDown > before.bytesDown)
+        assertEquals("routing loop: unprotected sockets", 0L, after.protectErrors)
+
+        context.startService(serviceIntent(HopVpnService.ACTION_STOP))
+        assertEquals(VpnState.Off, awaitState { it == VpnState.Off || it is VpnState.Error })
+        assertFalse(graph.engineClient.isRunning())
+        awaitCondition("the VPN is still the default network") { !defaultNetworkIsVpn() }
+
+        // Direct connection again, without the engine.
+        assertTrue(httpGet().startsWith("HTTP/1."))
+        assertNull(runBlocking { graph.engineClient.stats() })
+    }
+
+    @Test
+    fun secondStartWhileRunningIsIgnored() {
+        context.startService(serviceIntent(HopVpnService.ACTION_START))
+        val on = awaitState { it is VpnState.On || it is VpnState.Error }
+        assertTrue("VPN did not start: $on", on is VpnState.On)
+        val runId = graph.engineClient.state.value
+
+        context.startService(serviceIntent(HopVpnService.ACTION_START))
+        Thread.sleep(SETTLE_MS)
+
+        assertEquals(runId, graph.engineClient.state.value)
+        assertTrue(graph.vpnState.state.value is VpnState.On)
+    }
+
+    private fun serviceIntent(action: String) = Intent(context, HopVpnService::class.java).setAction(action)
+
+    private fun stats(): EngineStats {
+        val stats = runBlocking { graph.engineClient.stats() }
+        assertNotNull("no stats while running", stats)
+        return stats!!
+    }
+
+    /** A plain socket: no HTTP client, so the cleartext policy of the app does not apply. */
+    private fun httpGet(): String =
+        Socket().use { socket ->
+            socket.soTimeout = TIMEOUT_MS.toInt()
+            socket.connect(InetSocketAddress(host, port), TIMEOUT_MS.toInt())
+            socket.getOutputStream().write("GET / HTTP/1.0\r\nHost: $host\r\n\r\n".toByteArray())
+            socket.getInputStream().readBytes().decodeToString()
+        }
+
+    private fun defaultNetworkIsVpn(): Boolean {
+        val caps = connectivity.getNetworkCapabilities(connectivity.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }
+
+    private fun awaitState(predicate: (VpnState) -> Boolean): VpnState =
+        runBlocking { withTimeout(TIMEOUT_MS) { graph.vpnState.state.first(predicate) } }
+
+    private fun awaitCondition(
+        message: String,
+        condition: () -> Boolean,
+    ) {
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while (!condition()) {
+            assertTrue(message, System.currentTimeMillis() < deadline)
+            Thread.sleep(POLL_MS)
+        }
+    }
+
+    private fun shell(command: String) {
+        val pfd = instrumentation.uiAutomation.executeShellCommand(command)
+        ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
+    }
+
+    private companion object {
+        const val TIMEOUT_MS = 15_000L
+        const val POLL_MS = 100L
+        const val SETTLE_MS = 1_000L
+    }
+}

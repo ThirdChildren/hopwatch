@@ -1,25 +1,138 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.hopwatch
 
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import dev.hopwatch.ui.home.HomeRoute
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import dev.hopwatch.ui.HopWatchApp
+import dev.hopwatch.ui.home.HomeEffect
 import dev.hopwatch.ui.home.HomeViewModel
 import dev.hopwatch.ui.theme.HopWatchTheme
+import dev.hopwatch.vpn.HopVpnService
+import kotlinx.coroutines.launch
 
+/**
+ * Hosts the Compose UI and runs the effects that need an Activity: the VPN
+ * consent dialog, the runtime permissions (POST_NOTIFICATIONS on API 33+,
+ * ACCESS_LOCAL_NETWORK on API 37+) and the service intents
+ * (docs/plans/M0.md, P6a: prepare → consent → permissions → startService). Decisions are taken by [HomeViewModel].
+ */
 class MainActivity : ComponentActivity() {
-    private val homeViewModel: HomeViewModel by viewModels { HomeViewModel.Factory }
+    private val homeViewModel: HomeViewModel by viewModels {
+        HomeViewModel.factory(
+            graph = (application as HopWatchApplication).graph,
+            hasNetworkPermission = { isGranted(Manifest.permission.INTERNET) },
+            hasLocalNetworkPermission = {
+                Build.VERSION.SDK_INT < API_LOCAL_NETWORK_PERMISSION || isGranted(PERMISSION_ACCESS_LOCAL_NETWORK)
+            },
+        )
+    }
+
+    private val vpnConsent =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val granted = result.resultCode == RESULT_OK
+            homeViewModel.onConsentResult(granted)
+            if (granted) requestPermissionsThenStart()
+        }
+
+    // The VPN starts whatever the answer: without notifications it is silent,
+    // without local network access LAN destinations fail (the Home says so).
+    private val runtimePermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            homeViewModel.refreshPermissions()
+            startVpnService()
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             HopWatchTheme {
-                HomeRoute(viewModel = homeViewModel)
+                HopWatchApp(homeViewModel = homeViewModel)
             }
         }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                homeViewModel.effects.collect(::handle)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        homeViewModel.refreshPermissions()
+    }
+
+    private fun handle(effect: HomeEffect) {
+        when (effect) {
+            HomeEffect.StartVpn -> {
+                val consent = VpnService.prepare(this)
+                if (consent == null) {
+                    requestPermissionsThenStart()
+                } else {
+                    try {
+                        vpnConsent.launch(consent)
+                    } catch (_: ActivityNotFoundException) {
+                        homeViewModel.onConsentResult(false)
+                    }
+                }
+            }
+            HomeEffect.StopVpn -> startService(vpnIntent(HopVpnService.ACTION_STOP))
+            HomeEffect.OpenAppSettings -> openAppSettings()
+        }
+    }
+
+    private fun requestPermissionsThenStart() {
+        val missing =
+            buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+                if (Build.VERSION.SDK_INT >= API_LOCAL_NETWORK_PERMISSION) add(PERMISSION_ACCESS_LOCAL_NETWORK)
+            }.filterNot(::isGranted)
+        if (missing.isEmpty()) startVpnService() else runtimePermissions.launch(missing.toTypedArray())
+    }
+
+    private fun isGranted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun startVpnService() {
+        // startService, not startForegroundService: the service enters the
+        // foreground only after checking consent (ADR-011).
+        startService(vpnIntent(HopVpnService.ACTION_START).putExtra(HopVpnService.EXTRA_FROM_APP, true))
+    }
+
+    private fun vpnIntent(action: String) = Intent(this, HopVpnService::class.java).setAction(action)
+
+    /** GrapheneOS: the Network permission is toggled in the app details page. */
+    private fun openAppSettings() {
+        val intent =
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            // Nothing to open: the explanation stays on screen.
+        }
+    }
+
+    private companion object {
+        /**
+         * Android 17 (API 37) enforces local network protection for apps
+         * targeting it: the engine's upstream sockets need ACCESS_LOCAL_NETWORK
+         * to reach LAN addresses on behalf of the other apps.
+         */
+        const val API_LOCAL_NETWORK_PERMISSION = 37
+        const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
     }
 }

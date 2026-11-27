@@ -24,6 +24,9 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
+        // Instrumented tests (local only, they need an emulator; docs/TESTING.md).
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
         // Same ABIs as engine.aar (Makefile ENGINE_ABIS, ADR-023). Without the
         // filter AndroidX native libraries would add an x86 directory without
         // libgojni.so.
@@ -86,4 +89,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)
+
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.junit)
 }
