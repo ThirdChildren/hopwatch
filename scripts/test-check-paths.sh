@@ -67,6 +67,7 @@ expect() {
   else
     fail=$((fail + 1))
     echo "FAIL $name: exit $got, want $want"
+    # shellcheck disable=SC2001 # prefixes every line, which ${out//} cannot do
     sed 's/^/       | /' <<<"$out"
   fi
 }

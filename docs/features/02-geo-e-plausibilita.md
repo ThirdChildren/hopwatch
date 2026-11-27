@@ -8,6 +8,8 @@ Dire **dove** si trova un server e **quanto è affidabile** questa informazione,
 ## Dati
 DB-IP Lite country + ASN (nell'APK), city opzionale. Vedi `DATA_SOURCES.md`. Lookup nel motore, con cache.
 
+Da M0 i file arrivano con `make geodata` (lock SHA-256 in `data/geodata.lock`) in `android/app/src/main/assets/geo/`: `dbip-country-lite.mmdb`, `dbip-asn-lite.mmdb` e `ne_50m_admin_0_countries.geojson`, con nomi stabili (il rilascio si legge dai metadati MMDB). In M0 nessuno li legge e la build non li richiede; la CI non li scarica. Nell'APK sono compressi (circa +10,8 MB): per il lettore MMDB del motore (M1) serve un file vero, quindi copia in `filesDir` al primo avvio oppure `noCompress` per `mmdb`. DB-IP tiene online solo il mese corrente e il precedente: il lock va aggiornato con `make geodata-update MONTH=YYYY-MM`.
+
 ## Punto di casa (senza GPS)
 - Opzione A, default: GeoIP del proprio IP pubblico. Lo si ricava dall'indirizzo locale visto dal primo hop pubblico del traceroute oppure da una sonda esplicita su azione dell'utente. In mancanza, città impostata a mano.
 - Opzione B: città scelta a mano da una lista offline.

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Datasets installed by `make geodata` (ADR-018). The databases themselves are
+# never committed: only this lock is. One entry per line, fields separated by
+# blanks:
+#
+#   name  url  sha256  dest
+#
+#   name    file name of the download, cached as data/cache/sha256/<sha256>/<name>
+#   url     https only
+#   sha256  SHA-256 of the downloaded file (for a .gz: of the compressed file)
+#   dest    installed file, relative to the repository root, always inside
+#           android/app/src/main/assets/geo/; a .gz is decompressed into it
+#
+# DB-IP Lite (CC BY 4.0, attribution "IP Geolocation by DB-IP", https://db-ip.com).
+# DB-IP keeps only the current and the previous month online: move to a new
+# month with `make geodata-update MONTH=YYYY-MM`, which prints the SHA1 of the
+# decompressed .mmdb (the value DB-IP publishes as SHA1SUM) and the SHA-256 of
+# the .gz, and rewrites only these lines after confirmation.
+dbip-country-lite-2026-11.mmdb.gz https://download.db-ip.com/free/dbip-country-lite-2026-11.mmdb.gz 75fe430010f6d38a8c4331c202bf0df6ce3221a6e6d823b9e5a6d951e4cf9758 android/app/src/main/assets/geo/dbip-country-lite.mmdb
+dbip-asn-lite-2026-11.mmdb.gz https://download.db-ip.com/free/dbip-asn-lite-2026-11.mmdb.gz 36a8c45136877d8df48ad371de6c9c97c861dedd356277f30de730c16fc0f928 android/app/src/main/assets/geo/dbip-asn-lite.mmdb
+#
+# Natural Earth Admin 0 Countries 1:50m (public domain), tag v5.1.2 of
+# nvkelso/natural-earth-vector, pinned by its commit. Natural Earth publishes
+# no checksum: the SHA-256 was recorded at the first download (trust on first use).
+ne_50m_admin_0_countries.geojson https://raw.githubusercontent.com/nvkelso/natural-earth-vector/f1890d9f152c896d250a77557a5751a93d494776/geojson/ne_50m_admin_0_countries.geojson 3e458fc036ad0a66411f2c1e6cac49c5d7bfb81cb1123bc513b22511a2b7fdeb android/app/src/main/assets/geo/ne_50m_admin_0_countries.geojson

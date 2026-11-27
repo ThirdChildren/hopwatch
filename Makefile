@@ -71,6 +71,12 @@ PATH_CHECK_ARTIFACTS = $(sort $(ENGINE_AAR) $(APK_DEBUG) $(APK_RELEASE) \
 # Pinned linter for .github/workflows (not part of make ci).
 ACTIONLINT_VERSION := v1.7.12
 
+# Pinned shell linter (lint-scripts, not part of make ci): static linux x86_64
+# build from the GitHub release; SHA-256 = the digest of the release asset.
+SHELLCHECK_VERSION := v0.11.0
+SHELLCHECK_SHA256  := 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+SHELL_SCRIPTS       = $(sort $(wildcard $(ROOT)/data/*.sh $(ROOT)/scripts/*.sh))
+
 .PHONY: help
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -175,6 +181,31 @@ check-paths: ## Scan engine.aar and APKs for $$HOME / user name (warning for deb
 test-scripts: ## Self-test of scripts/check-paths.sh on synthetic archives
 	"$(ROOT)/scripts/test-check-paths.sh"
 
+.PHONY: geodata
+geodata: ## Download the datasets pinned in data/geodata.lock, verify SHA-256, install into the app assets
+	"$(ROOT)/data/fetch-geodata.sh"
+
+.PHONY: geodata-update
+geodata-update: ## Move the DB-IP entries of data/geodata.lock to MONTH=YYYY-MM (asks before rewriting)
+	@test -n "$(MONTH)" || { echo "usage: make geodata-update MONTH=YYYY-MM" >&2; exit 2; }
+	"$(ROOT)/data/fetch-geodata.sh" update "$(MONTH)"
+
+.PHONY: test-geodata
+test-geodata: ## Offline self-test of data/fetch-geodata.sh (local HTTP server, synthetic files)
+	"$(ROOT)/data/test-fetch.sh"
+
+.PHONY: lint-scripts
+lint-scripts: ## shellcheck on data/*.sh and scripts/*.sh (pinned, installed into .tools/bin)
+	@if ! "$(TOOLS_BIN)/shellcheck" --version 2>/dev/null | grep -q -x -F 'version: $(SHELLCHECK_VERSION:v%=%)'; then \
+	  tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
+	  curl -q -fsSL --proto =https --proto-redir =https -o "$$tmp/shellcheck.tar.xz" \
+	    "https://github.com/koalaman/shellcheck/releases/download/$(SHELLCHECK_VERSION)/shellcheck-$(SHELLCHECK_VERSION).linux.x86_64.tar.xz"; \
+	  echo "$(SHELLCHECK_SHA256)  $$tmp/shellcheck.tar.xz" | sha256sum -c --quiet --strict -; \
+	  tar -xJf "$$tmp/shellcheck.tar.xz" -C "$$tmp"; \
+	  mkdir -p "$(TOOLS_BIN)"; install -m 755 "$$tmp/shellcheck-$(SHELLCHECK_VERSION)/shellcheck" "$(TOOLS_BIN)/shellcheck"; \
+	fi
+	"$(TOOLS_BIN)/shellcheck" $(SHELL_SCRIPTS)
+
 .PHONY: lint-workflows
 lint-workflows: ## Lint .github/workflows with actionlint (pinned, installed into .tools/bin)
 	@if ! "$(TOOLS_BIN)/actionlint" -version 2>/dev/null | head -n 1 | grep -q -x -F '$(ACTIONLINT_VERSION)'; then \
@@ -184,7 +215,9 @@ lint-workflows: ## Lint .github/workflows with actionlint (pinned, installed int
 
 # Same steps locally and in CI (ADR-016, ADR-020). check-paths runs last, in
 # strict mode, over engine.aar and both APKs.
-CI_STEPS := test-scripts test-engine engine check-16k test-android apk apk-release
+# test-geodata is offline (local server, synthetic files): CI never downloads
+# the datasets and the build does not need them.
+CI_STEPS := test-scripts test-geodata test-engine engine check-16k test-android apk apk-release
 
 .PHONY: ci
 ci: ## Everything CI runs; path leaks are errors here
