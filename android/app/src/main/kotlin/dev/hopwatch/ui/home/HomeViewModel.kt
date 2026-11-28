@@ -101,7 +101,17 @@ class HomeViewModel(
         effectChannel.trySend(HomeEffect.OpenAppSettings)
     }
 
-    /** Called when the screen comes back (the user may have changed the permission in Settings). */
+    /**
+     * The screen comes back: the user may have changed a permission, or
+     * always-on and lockdown, in Settings. Only the running service can read
+     * the VPN flags (ADR-038).
+     */
+    fun onResumed() {
+        refreshPermissions()
+        if (vpnState.value is VpnState.On) effectChannel.trySend(HomeEffect.RefreshVpn)
+    }
+
+    /** Re-reads the permissions (after the runtime permission dialog, or on resume). */
     fun refreshPermissions() {
         val denied = !hasNetworkPermission()
         val localDenied = !hasLocalNetworkPermission()

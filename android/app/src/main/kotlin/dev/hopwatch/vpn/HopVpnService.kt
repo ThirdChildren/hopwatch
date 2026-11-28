@@ -54,6 +54,11 @@ class HopVpnService : VpnService() {
     // The session name is shown by the system VPN dialog and settings.
     private val tunConfig by lazy { TunConfig.m0(session = getString(R.string.app_name)) }
 
+    private val networkAccess =
+        NetworkAccess(permissionGranted = {
+            checkSelfPermission(Manifest.permission.INTERNET) == PackageManager.PERMISSION_GRANTED
+        })
+
     // Main thread only.
     private var session: Job? = null
     private var stopping = false
@@ -72,7 +77,14 @@ class HopVpnService : VpnService() {
         startId: Int,
     ): Int {
         when (intent?.action) {
-            ACTION_STOP -> stopVpn(VpnState.Off)
+            ACTION_STOP -> {
+                // The Stop shown by a stale Home or notification (ADR-038): with
+                // always-on the system does not restart a stopped VPN, it only
+                // says "Disconnected from always-on VPN". It is turned off in Settings.
+                refreshFlags()
+                if (!isAlwaysOn()) stopVpn(VpnState.Off)
+            }
+            ACTION_REFRESH -> if (session == null) stopSelf(startId) else refreshFlags()
             // ACTION_START from the app, SERVICE_INTERFACE from always-on VPN.
             else -> startVpn()
         }
@@ -127,8 +139,9 @@ class HopVpnService : VpnService() {
             finishWithoutEngine(VpnState.Error(VpnError.CONSENT_MISSING))
             return
         }
-        // GrapheneOS "Network" permission: without it the engine's own sockets fail.
-        if (checkSelfPermission(Manifest.permission.INTERNET) != PackageManager.PERMISSION_GRANTED) {
+        // GrapheneOS "Network" permission: without it the engine's own sockets
+        // fail and the whole profile would be left without network (ADR-037).
+        if (networkAccess.isDenied()) {
             finishWithoutEngine(VpnState.Error(VpnError.NETWORK_PERMISSION_DENIED))
             return
         }
@@ -207,6 +220,19 @@ class HopVpnService : VpnService() {
         }
     }
 
+    /**
+     * Re-reads always-on and lockdown (ADR-038): turning them on in Settings
+     * does not restart a VPN that is already running. Updates the Home and
+     * the notification's Stop action when they changed.
+     */
+    private fun refreshFlags() {
+        val updated =
+            graph.vpnState.state.value
+                .refreshedFlags(isAlwaysOn(), isLockdownEnabled()) ?: return
+        graph.vpnState.set(updated)
+        graph.notifications.showStatus(showStopAction = !updated.alwaysOn)
+    }
+
     private fun finishWithoutEngine(state: VpnState) {
         graph.vpnState.set(state)
         stopSelf()
@@ -277,6 +303,9 @@ class HopVpnService : VpnService() {
     companion object {
         const val ACTION_START = "dev.hopwatch.action.START_VPN"
         const val ACTION_STOP = "dev.hopwatch.action.STOP_VPN"
+
+        /** Sent by the app when the Home comes back while the VPN is on: re-read always-on and lockdown. */
+        const val ACTION_REFRESH = "dev.hopwatch.action.REFRESH_VPN"
 
         /** Set by the app's start button; absent when the system starts the service (always-on VPN). */
         const val EXTRA_FROM_APP = "fromApp"

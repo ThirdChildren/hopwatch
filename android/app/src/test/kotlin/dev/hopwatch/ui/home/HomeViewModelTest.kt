@@ -211,6 +211,37 @@ class HomeViewModelTest {
         }
 
     @Test
+    fun resumeWhileOnAsksTheServiceToRereadAlwaysOnAndLockdown() =
+        runTest(dispatcher) {
+            // docs/plans/M0-P7.md #5a/5b: the flags may change in Settings while the VPN runs.
+            val vm = viewModel()
+            advanceUntilIdle()
+            vm.effects.test {
+                vm.onResumed()
+                runCurrent()
+                expectNoEvents()
+
+                vpnState.value = VpnState.On(alwaysOn = false, lockdown = false)
+                vm.onResumed()
+                assertEquals(HomeEffect.RefreshVpn, awaitItem())
+            }
+        }
+
+    @Test
+    fun resumeRereadsThePermissions() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            advanceUntilIdle()
+            networkPermission = false
+            vm.onResumed()
+            vm.uiState.test {
+                runCurrent()
+                assertTrue(expectMostRecentItem().networkPermissionDenied)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
     fun startAndStopEmitEffects() =
         runTest(dispatcher) {
             val vm = viewModel()

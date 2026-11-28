@@ -44,7 +44,7 @@ class VpnNotifications(
         )
     }
 
-    /** The "Stop" action is left out with always-on VPN: the system would restart the service. */
+    /** The "Stop" action is left out with always-on VPN: it is turned off in Settings (ADR-038). */
     fun status(showStopAction: Boolean): Notification {
         val builder =
             Notification

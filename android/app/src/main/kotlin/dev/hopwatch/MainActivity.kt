@@ -23,6 +23,7 @@ import dev.hopwatch.ui.home.HomeEffect
 import dev.hopwatch.ui.home.HomeViewModel
 import dev.hopwatch.ui.theme.HopWatchTheme
 import dev.hopwatch.vpn.HopVpnService
+import dev.hopwatch.vpn.NetworkAccess
 import kotlinx.coroutines.launch
 
 /**
@@ -32,10 +33,13 @@ import kotlinx.coroutines.launch
  * (docs/plans/M0.md, P6a: prepare → consent → permissions → startService). Decisions are taken by [HomeViewModel].
  */
 class MainActivity : ComponentActivity() {
+    // checkSelfPermission alone misses the GrapheneOS revocation (ADR-037).
+    private val networkAccess by lazy { NetworkAccess(permissionGranted = { isGranted(Manifest.permission.INTERNET) }) }
+
     private val homeViewModel: HomeViewModel by viewModels {
         HomeViewModel.factory(
             graph = (application as HopWatchApplication).graph,
-            hasNetworkPermission = { isGranted(Manifest.permission.INTERNET) },
+            hasNetworkPermission = { !networkAccess.isDenied() },
             hasLocalNetworkPermission = {
                 Build.VERSION.SDK_INT < API_LOCAL_NETWORK_PERMISSION || isGranted(PERMISSION_ACCESS_LOCAL_NETWORK)
             },
@@ -74,7 +78,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        homeViewModel.refreshPermissions()
+        homeViewModel.onResumed()
     }
 
     private fun handle(effect: HomeEffect) {
@@ -92,6 +96,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             HomeEffect.StopVpn -> startService(vpnIntent(HopVpnService.ACTION_STOP))
+            HomeEffect.RefreshVpn -> startService(vpnIntent(HopVpnService.ACTION_REFRESH))
             HomeEffect.OpenAppSettings -> openAppSettings()
         }
     }

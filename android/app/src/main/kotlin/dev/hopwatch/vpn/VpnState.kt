@@ -30,11 +30,25 @@ sealed interface VpnState {
     ) : VpnState
 }
 
+/**
+ * The running state with new always-on and lockdown flags, or null when the
+ * VPN is not on or nothing changed (ADR-038). The system does not restart the
+ * service when the user turns these on in Settings, so the running service
+ * re-reads them.
+ */
+fun VpnState.refreshedFlags(
+    alwaysOn: Boolean,
+    lockdown: Boolean,
+): VpnState.On? =
+    (this as? VpnState.On)
+        ?.takeIf { it.alwaysOn != alwaysOn || it.lockdown != lockdown }
+        ?.copy(alwaysOn = alwaysOn, lockdown = lockdown)
+
 enum class VpnError {
     /** `VpnService.prepare()` asks for consent again (revoked, or another VPN app took over). */
     CONSENT_MISSING,
 
-    /** GrapheneOS "Network" permission revoked for HopWatch: its own sockets would fail. */
+    /** GrapheneOS "Network" permission revoked for HopWatch: its own sockets would fail ([NetworkAccess]). */
     NETWORK_PERMISSION_DENIED,
 
     /** `Builder.establish()` returned null or failed. */
