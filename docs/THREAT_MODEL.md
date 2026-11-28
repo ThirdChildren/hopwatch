@@ -22,7 +22,9 @@ HopWatch è uno strumento di **visibilità**: ti fa vedere cosa fanno le app sul
 | Contenuto dei messaggi WhatsApp/Telegram/Signal | Cifratura end-to-end e trasporto cifrato con pinning |
 | Chiamate e SMS dell'operatore (anche VoLTE/VoWiFi) | Viaggiano su reti IMS separate, fuori dalla VPN delle app |
 | Posizione che l'operatore ricava dalle celle | Avviene nella rete radio, non nel traffico IP del telefono |
-| Connectivity check di GrapheneOS | Sono l'unica connessione di default dell'OS che non passa dalla VPN (servono a verificare ogni rete sottostante) |
+| Connectivity check di GrapheneOS | Non passano dalla VPN (servono a verificare ogni rete sottostante) |
+| Query DNS in M0 (anche con Private DNS) | Senza DNS fittizio `netd` le risolve direttamente sulla rete sottostante, fuori dalla VPN (ADR-034); il DNS fittizio arriva in M1 |
+| Ping (ICMP) in M0 | Non viene inoltrato: nessuna risposta finché la VPN è attiva (ADR-027) |
 | Traffico di altri profili utente | Ogni profilo ha la sua VPN: serve un'istanza dell'app per profilo |
 | Traffico prima che la VPN parta all'avvio | Va attivato "VPN sempre attiva" + "Blocca connessioni senza VPN" |
 | Query DNS con Private DNS in modalità "nome host" | Sono cifrate (DoT): si vede solo il resolver |

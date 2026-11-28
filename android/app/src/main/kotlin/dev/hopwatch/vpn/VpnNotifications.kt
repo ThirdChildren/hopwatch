@@ -88,6 +88,18 @@ class VpnNotifications(
                 EngineErrorCode.TUN_READ, EngineErrorCode.TUN_WRITE -> R.string.notification_error_tun
                 else -> R.string.notification_error_engine
             }
+        showError(text)
+    }
+
+    /** The system started the VPN (always-on) and it gave up before the engine: see [startFailureText]. */
+    fun showStartFailure(
+        reason: VpnError,
+        fromApp: Boolean,
+    ) {
+        startFailureText(reason, fromApp)?.let(::showError)
+    }
+
+    private fun showError(text: Int) {
         val notification =
             Notification
                 .Builder(context, CHANNEL_ERRORS)
@@ -115,6 +127,23 @@ class VpnNotifications(
         )
 
     companion object {
+        /**
+         * Text of the error notification for a start that failed before the
+         * engine, or null when the app asked for the start: the Home shows the
+         * error. Started by the system (always-on, maybe with lockdown) nobody
+         * looks at the Home, and the phone may be left without network.
+         */
+        fun startFailureText(
+            reason: VpnError,
+            fromApp: Boolean,
+        ): Int? =
+            when {
+                fromApp -> null
+                reason == VpnError.NETWORK_PERMISSION_DENIED -> R.string.vpn_error_network_permission
+                reason == VpnError.CONSENT_MISSING -> R.string.vpn_error_consent
+                else -> R.string.notification_error_engine
+            }
+
         const val ID_STATUS = 1
         private const val ID_ERROR = 2
         private const val CHANNEL_STATUS = "vpn_status"

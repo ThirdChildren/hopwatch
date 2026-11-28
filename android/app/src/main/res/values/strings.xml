@@ -3,7 +3,7 @@
 <resources>
     <string name="app_name" translatable="false">HopWatch</string>
     <string name="list_item" translatable="false">• %1$s</string>
-    <string name="home_tagline">Monitor delle connessioni di rete. Nessun dato lascia il telefono.</string>
+    <string name="home_tagline">Monitor delle connessioni di rete (in sviluppo). Nessun dato lascia il telefono.</string>
     <string name="home_engine_title">Motore di rete</string>
     <string name="home_engine_loading">Caricamento del motore…</string>
     <string name="home_engine_version">Versione: %1$s</string>
@@ -14,7 +14,7 @@
     <string name="home_vpn_title">VPN locale</string>
     <string name="home_vpn_off">Non attiva. Il traffico delle app non passa da HopWatch.</string>
     <string name="home_vpn_starting">Avvio in corso…</string>
-    <string name="home_vpn_on">Attiva: tutto il traffico del profilo passa dal motore di HopWatch.</string>
+    <string name="home_vpn_on">Attiva: il traffico TCP e UDP delle app di questo profilo passa dal motore di HopWatch (il DNS no, vedi sotto).</string>
     <string name="home_vpn_stopping">Arresto in corso…</string>
     <string name="home_vpn_start">Avvia</string>
     <string name="home_vpn_stop">Ferma</string>
@@ -43,10 +43,11 @@
 
     <!-- Honest limits (CLAUDE.md, golden rule 5; docs/THREAT_MODEL.md) -->
     <string name="home_limits_title">Cosa HopWatch non vede</string>
-    <string name="home_limits_connectivity_check">I connectivity check di GrapheneOS: sono l\'unica connessione del sistema che non passa dalla VPN.</string>
+    <string name="home_limits_connectivity_check">I connectivity check di GrapheneOS: escono dalla rete Wi-Fi o mobile senza passare dalla VPN.</string>
     <string name="home_limits_profiles">Il traffico degli altri profili utente: ogni profilo ha la sua VPN, quindi HopWatch va installato e avviato in ciascuno.</string>
     <string name="home_limits_carrier">Chiamate e SMS dell\'operatore (anche VoLTE) e la posizione ricavata dalle celle.</string>
     <string name="home_limits_before_start">Il traffico prima che la VPN parta: attiva \"VPN sempre attiva\" e \"Blocca connessioni senza VPN\".</string>
+    <string name="home_limits_dns">In questa versione le query DNS, anche con il DNS privato, non passano dalla VPN: le risolve il sistema direttamente sulla rete Wi-Fi o mobile.</string>
     <string name="home_limits_ping">In questa versione il ping (ICMP) non viene inoltrato: non riceve risposta finché HopWatch è attivo.</string>
     <string name="home_about">Informazioni e licenze</string>
 
@@ -56,7 +57,7 @@
     <string name="notification_channel_errors">Errori della VPN</string>
     <string name="notification_channel_errors_description">Avvisi quando la VPN di HopWatch si ferma per un errore.</string>
     <string name="notification_status_title">HopWatch attivo</string>
-    <string name="notification_status_text">Il traffico del profilo passa dalla VPN locale.</string>
+    <string name="notification_status_text">Il traffico TCP e UDP del profilo passa dalla VPN locale (il DNS no).</string>
     <string name="notification_action_stop">Ferma</string>
     <string name="notification_error_title">HopWatch si è fermato</string>
     <string name="notification_error_tun">L\'interfaccia VPN ha smesso di funzionare e la VPN è stata chiusa. Apri HopWatch per riavviarla.</string>
@@ -65,23 +66,23 @@
     <!-- About -->
     <string name="about_title">Informazioni</string>
     <string name="about_back">Indietro</string>
-    <string name="about_privacy">HopWatch analizza solo i metadati delle connessioni e non invia nulla fuori dal telefono: niente telemetria, analytics o crash report.</string>
+    <string name="about_privacy">In questa versione HopWatch inoltra soltanto il traffico, senza analizzarlo: l\'analisi dei metadati delle connessioni arriva nelle prossime versioni. Non invia nulla fuori dal telefono: niente telemetria, analytics o crash report.</string>
     <string name="about_project_title">HopWatch</string>
     <string name="about_project_body">Software libero, distribuito con licenza GNU GPL versione 3 o successiva (GPL-3.0-or-later), senza alcuna garanzia.</string>
     <string name="about_project_source">Codice sorgente</string>
     <string name="about_project_license">Testo della licenza GPL-3.0</string>
     <string name="about_data_title">Dati</string>
     <string name="about_dbip_title" translatable="false">IP Geolocation by DB-IP</string>
-    <string name="about_dbip_body">Database IP to Country Lite e IP to ASN Lite di DB-IP.com, con licenza Creative Commons Attribution 4.0 International (CC BY 4.0). I file sono inclusi senza modifiche, solo decompressi, e sono forniti così come sono, senza garanzie.</string>
+    <string name="about_dbip_body">Database IP to Country Lite e IP to ASN Lite di DB-IP.com, con licenza Creative Commons Attribution 4.0 International (CC BY 4.0). Se inclusi in questa build, i file sono senza modifiche, solo decompressi, e sono forniti così come sono, senza garanzie.</string>
     <string name="about_cc_by_link">Licenza CC BY 4.0</string>
     <string name="about_natural_earth_title" translatable="false">Made with Natural Earth.</string>
     <string name="about_natural_earth_body">Confini dei paesi: Natural Earth, pubblico dominio.</string>
     <string name="about_components_title">Componenti open source</string>
     <string name="about_gvisor">gVisor netstack: Apache License 2.0</string>
-    <string name="about_go">Go e i moduli golang.org/x (sys, mobile e altri): licenza BSD a 3 clausole</string>
+    <string name="about_go">Go e i moduli golang.org/x (sys, exp, time, mobile): licenza BSD a 3 clausole</string>
     <string name="about_btree">google/btree: Apache License 2.0</string>
     <string name="about_androidx">AndroidX, Jetpack Compose e Material 3: Apache License 2.0</string>
-    <string name="about_kotlin">Kotlin, kotlinx.coroutines e kotlinx.serialization: Apache License 2.0</string>
+    <string name="about_kotlin">Kotlin, kotlinx.coroutines, kotlinx.serialization e altre librerie (JetBrains annotations, JSpecify, Guava ListenableFuture): Apache License 2.0</string>
     <string name="about_apache_link">Testo della Apache License 2.0</string>
     <string name="about_bsd_link">Testo della licenza BSD di Go</string>
 </resources>

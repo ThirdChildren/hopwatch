@@ -249,6 +249,7 @@ private val limits =
         R.string.home_limits_profiles,
         R.string.home_limits_before_start,
         R.string.home_limits_carrier,
+        R.string.home_limits_dns,
         R.string.home_limits_ping,
     )
 

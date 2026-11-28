@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
-    <string name="home_tagline">Network connection monitor. No data leaves the phone.</string>
+    <string name="home_tagline">Network connection monitor (in development). No data leaves the phone.</string>
     <string name="home_engine_title">Network engine</string>
     <string name="home_engine_loading">Loading the engine…</string>
     <string name="home_engine_version">Version: %1$s</string>
@@ -11,7 +11,7 @@
     <string name="home_vpn_title">Local VPN</string>
     <string name="home_vpn_off">Off. App traffic does not go through HopWatch.</string>
     <string name="home_vpn_starting">Starting…</string>
-    <string name="home_vpn_on">On: all traffic of this profile goes through the HopWatch engine.</string>
+    <string name="home_vpn_on">On: the TCP and UDP traffic of the apps in this profile goes through the HopWatch engine (DNS does not, see below).</string>
     <string name="home_vpn_stopping">Stopping…</string>
     <string name="home_vpn_start">Start</string>
     <string name="home_vpn_stop">Stop</string>
@@ -37,10 +37,11 @@
     <string name="home_stats_protect_errors">Unprotected sockets: %1$d. Please report it: there may be a routing loop.</string>
 
     <string name="home_limits_title">What HopWatch cannot see</string>
-    <string name="home_limits_connectivity_check">GrapheneOS connectivity checks: they are the only system connection that bypasses the VPN.</string>
+    <string name="home_limits_connectivity_check">GrapheneOS connectivity checks: they leave through the Wi-Fi or mobile network without going through the VPN.</string>
     <string name="home_limits_profiles">Traffic of other user profiles: each profile has its own VPN, so HopWatch must be installed and started in each one.</string>
     <string name="home_limits_carrier">Carrier calls and SMS (VoLTE included) and the location derived from cell towers.</string>
     <string name="home_limits_before_start">Traffic before the VPN starts: turn on \"Always-on VPN\" and \"Block connections without VPN\".</string>
+    <string name="home_limits_dns">In this version DNS queries, Private DNS included, do not go through the VPN: the system resolves them directly on the Wi-Fi or mobile network.</string>
     <string name="home_limits_ping">In this version ping (ICMP) is not forwarded: it gets no reply while HopWatch is on.</string>
     <string name="home_about">About and licenses</string>
 
@@ -49,7 +50,7 @@
     <string name="notification_channel_errors">VPN errors</string>
     <string name="notification_channel_errors_description">Alerts when the HopWatch VPN stops because of an error.</string>
     <string name="notification_status_title">HopWatch is on</string>
-    <string name="notification_status_text">The traffic of this profile goes through the local VPN.</string>
+    <string name="notification_status_text">The TCP and UDP traffic of this profile goes through the local VPN (DNS does not).</string>
     <string name="notification_action_stop">Stop</string>
     <string name="notification_error_title">HopWatch stopped</string>
     <string name="notification_error_tun">The VPN interface stopped working and the VPN was closed. Open HopWatch to start it again.</string>
@@ -57,21 +58,21 @@
 
     <string name="about_title">About</string>
     <string name="about_back">Back</string>
-    <string name="about_privacy">HopWatch only analyses connection metadata and sends nothing off the phone: no telemetry, analytics or crash reports.</string>
+    <string name="about_privacy">In this version HopWatch only forwards the traffic, without analysing it: the analysis of connection metadata comes in the next versions. It sends nothing off the phone: no telemetry, analytics or crash reports.</string>
     <string name="about_project_title">HopWatch</string>
     <string name="about_project_body">Free software, released under the GNU GPL version 3 or later (GPL-3.0-or-later), without any warranty.</string>
     <string name="about_project_source">Source code</string>
     <string name="about_project_license">GPL-3.0 license text</string>
     <string name="about_data_title">Data</string>
-    <string name="about_dbip_body">IP to Country Lite and IP to ASN Lite databases by DB-IP.com, licensed under Creative Commons Attribution 4.0 International (CC BY 4.0). The files are included unmodified, only decompressed, and are provided as is, without warranties.</string>
+    <string name="about_dbip_body">IP to Country Lite and IP to ASN Lite databases by DB-IP.com, licensed under Creative Commons Attribution 4.0 International (CC BY 4.0). If included in this build, the files are unmodified, only decompressed, and are provided as is, without warranties.</string>
     <string name="about_cc_by_link">CC BY 4.0 license</string>
     <string name="about_natural_earth_body">Country borders: Natural Earth, public domain.</string>
     <string name="about_components_title">Open source components</string>
     <string name="about_gvisor">gVisor netstack: Apache License 2.0</string>
-    <string name="about_go">Go and the golang.org/x modules (sys, mobile and others): 3-clause BSD license</string>
+    <string name="about_go">Go and the golang.org/x modules (sys, exp, time, mobile): 3-clause BSD license</string>
     <string name="about_btree">google/btree: Apache License 2.0</string>
     <string name="about_androidx">AndroidX, Jetpack Compose and Material 3: Apache License 2.0</string>
-    <string name="about_kotlin">Kotlin, kotlinx.coroutines and kotlinx.serialization: Apache License 2.0</string>
+    <string name="about_kotlin">Kotlin, kotlinx.coroutines, kotlinx.serialization and other libraries (JetBrains annotations, JSpecify, Guava ListenableFuture): Apache License 2.0</string>
     <string name="about_apache_link">Apache License 2.0 text</string>
     <string name="about_bsd_link">Go BSD license text</string>
 </resources>

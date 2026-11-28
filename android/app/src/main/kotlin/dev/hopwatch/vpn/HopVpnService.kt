@@ -86,7 +86,7 @@ class HopVpnService : VpnService() {
             }
             ACTION_REFRESH -> if (session == null) stopSelf(startId) else refreshFlags()
             // ACTION_START from the app, SERVICE_INTERFACE from always-on VPN.
-            else -> startVpn()
+            else -> startVpn(fromApp = intent?.getBooleanExtra(EXTRA_FROM_APP, false) == true)
         }
         // After a crash only the always-on VPN restarts the service (docs/plans/M0.md §5).
         return START_NOT_STICKY
@@ -133,16 +133,16 @@ class HopVpnService : VpnService() {
         writer.println("stats: $stats")
     }
 
-    private fun startVpn() {
+    private fun startVpn(fromApp: Boolean) {
         if (session != null || stopping) return
         if (prepare(this) != null) {
-            finishWithoutEngine(VpnState.Error(VpnError.CONSENT_MISSING))
+            finishWithoutEngine(VpnState.Error(VpnError.CONSENT_MISSING), fromApp)
             return
         }
         // GrapheneOS "Network" permission: without it the engine's own sockets
         // fail and the whole profile would be left without network (ADR-037).
         if (networkAccess.isDenied()) {
-            finishWithoutEngine(VpnState.Error(VpnError.NETWORK_PERMISSION_DENIED))
+            finishWithoutEngine(VpnState.Error(VpnError.NETWORK_PERMISSION_DENIED), fromApp)
             return
         }
         graph.notifications.cancelError()
@@ -233,8 +233,14 @@ class HopVpnService : VpnService() {
         graph.notifications.showStatus(showStopAction = !updated.alwaysOn)
     }
 
-    private fun finishWithoutEngine(state: VpnState) {
+    private fun finishWithoutEngine(
+        state: VpnState.Error,
+        fromApp: Boolean,
+    ) {
+        // No engine to stop: onDestroy must not overwrite the error with Off (P8, finding 3).
+        stopping = true
         graph.vpnState.set(state)
+        graph.notifications.showStartFailure(state.reason, fromApp)
         stopSelf()
     }
 
