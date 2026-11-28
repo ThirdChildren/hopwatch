@@ -115,16 +115,16 @@ Array JSON di oggetti con un campo `t` (tipo). Tutti i timestamp sono in **ms ep
 ```json
 [
  {"t":"flow_open","id":1842,"ts":1764150000123,"uid":10234,"proto":6,
-  "src":"10.111.222.1:48211","dst":"157.240.0.53:443",
+  "src":"10.111.222.1:48211","dst":"203.0.113.53:443",
   "domain":"g.whatsapp.net","domainSrc":"sni","alpn":"h2",
   "geo":{"cc":"IT","city":"Milan","lat":45.46,"lon":9.19,"acc":"city","asn":32934,"org":"Facebook, Inc.","ixp":null},
   "rttMs":7.4,"upstream":"direct"},
  {"t":"flow_update","id":1842,"ts":1764150005123,"up":5120,"down":20480,"pu":12,"pd":20},
  {"t":"flow_close","id":1842,"ts":1764150030000,"up":6144,"down":40960,"pu":15,"pd":44,"reason":"fin"},
- {"t":"dns","ts":1764150000001,"qname":"g.whatsapp.net","qtype":"A","answers":["157.240.0.53"],"rcode":0,"ttl":60},
+ {"t":"dns","ts":1764150000001,"qname":"g.whatsapp.net","qtype":"A","answers":["203.0.113.53"],"rcode":0,"ttl":60},
  {"t":"stun","ts":1764150100000,"flowId":1900,"kind":"binding_request"},
- {"t":"trace_hop","traceId":7,"ttl":3,"ip":"93.62.1.1","rttMs":[5.1,5.3,5.0],"geo":{...},"rdns":"mil-b1.example.net"},
- {"t":"trace_done","traceId":7,"dst":"157.240.0.53","reached":true,"hops":11},
+ {"t":"trace_hop","traceId":7,"ttl":3,"ip":"198.51.100.1","rttMs":[5.1,5.3,5.0],"geo":{...},"rdns":"hop3.example.net"},
+ {"t":"trace_done","traceId":7,"dst":"203.0.113.53","reached":true,"hops":11},
  {"t":"engine_error","ts":1764150200000,"code":"tun_read","fatal":true,"msg":"..."}
 ]
 ```

@@ -59,8 +59,30 @@ Conseguenze per HopWatch:
 CC BY 4.0 (sezione 3(a)) chiede: l'identificazione dell'autore nel modo indicato dal licenziante, un riferimento alla licenza con il suo link, un riferimento all'esclusione delle garanzie e l'indicazione delle eventuali modifiche. DB-IP indica la forma: *"IP Geolocation by DB-IP"* con link a https://db-ip.com (snippet della pagina di download: `<a href='https://db-ip.com'>IP Geolocation by DB-IP</a>`). Testo da mostrare (stringhe in `values/strings.xml` e `values-en/strings.xml`):
 
 - **"IP Geolocation by DB-IP"**, con link a https://db-ip.com. Testo fisso, uguale in tutte le lingue (`translatable="false"`).
-- it: "Database IP to Country Lite e IP to ASN Lite di DB-IP.com, con licenza Creative Commons Attribution 4.0 International (CC BY 4.0). I file sono inclusi senza modifiche, solo decompressi, e sono forniti così come sono, senza garanzie." con link a https://creativecommons.org/licenses/by/4.0/
-- en: "IP to Country Lite and IP to ASN Lite databases by DB-IP.com, licensed under Creative Commons Attribution 4.0 International (CC BY 4.0). The files are included unmodified, only decompressed, and are provided as is, without warranties." con link a https://creativecommons.org/licenses/by/4.0/
+- it: "Database IP to Country Lite e IP to ASN Lite di DB-IP.com, con licenza Creative Commons Attribution 4.0 International (CC BY 4.0). Se inclusi in questa build, i file sono senza modifiche, solo decompressi, e sono forniti così come sono, senza garanzie." con link a https://creativecommons.org/licenses/by/4.0/
+- en: "IP to Country Lite and IP to ASN Lite databases by DB-IP.com, licensed under Creative Commons Attribution 4.0 International (CC BY 4.0). If included in this build, the files are unmodified, only decompressed, and are provided as is, without warranties." con link a https://creativecommons.org/licenses/by/4.0/
 - Facoltativo, quando il lettore MMDB esiste (M1): il rilascio (mese) letto dai metadati del file.
 - **Natural Earth**: "Made with Natural Earth." con link a https://www.naturalearthdata.com. Non richiesto (pubblico dominio), si mostra per cortesia. it: "Confini dei paesi: Natural Earth, pubblico dominio." / en: "Country borders: Natural Earth, public domain."
 - Se in futuro i dati DB-IP vengono trasformati (sottoinsiemi, conversione di formato), la frase "senza modifiche" va sostituita con la descrizione della modifica (CC BY 4.0, 3(a)(1)(B)).
+
+## Componenti software (verificato in P8, 2026-11-28)
+
+Ricavato da `GOOS=android GOARCH=arm64 go list -deps ./mobile/...` (ciò che finisce in `libgojni.so`) e da `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` (identica a quella debug, 106 moduli). `go list -m all` elenca anche moduli del `go.mod` di gVisor (cloud.google.com/go, opentelemetry, grpc, k8s) che **non** sono linkati. Note di rilascio dell'APK della CI: senza `make geodata` i dataset non sono inclusi.
+
+| Componente | Licenza | Dove |
+|---|---|---|
+| Go stdlib (toolchain 1.27.4) | BSD-3 | runtime (`.so`) |
+| gvisor.dev/gvisor (branch `go`) | Apache-2.0 (`pkg/sync`: BSD-3, derivato da Go) | runtime |
+| github.com/google/btree v1.1.2 | Apache-2.0 | runtime |
+| golang.org/x/sys, x/exp, x/time | BSD-3 | runtime |
+| golang.org/x/mobile | BSD-3 | runtime (glue `bind`/`seq`, classi Java dell'aar) e build (gomobile) |
+| golang.org/x/tools, x/mod, x/sync | BSD-3 | solo build (gomobile) |
+| golang.org/x/net | BSD-3 | nel grafo dei moduli, non linkato |
+| go.uber.org/goleak v1.3.0 | MIT | solo test |
+| AndroidX (activity, annotation, arch.core, autofill, collection, Compose BOM 2026.11.01, concurrent-futures, core, customview-poolingcontainer, emoji2, graphics-path, graphics-shapes, interpolator, lifecycle, navigationevent, profileinstaller, savedstate, startup, tracing, versionedparcelable, window) | Apache-2.0 | runtime |
+| Kotlin stdlib, kotlinx.coroutines, kotlinx.serialization | Apache-2.0 | runtime |
+| org.jetbrains:annotations, org.jspecify:jspecify | Apache-2.0 | runtime |
+| com.google.guava:listenablefuture 1.0 | Apache-2.0 | runtime (solo l'interfaccia, nessun GMS né rete) |
+| junit 4.13.2 (hamcrest BSD-3) | EPL-1.0 | solo test, non distribuito |
+| kotlinx-coroutines-test, app.cash.turbine, androidx.test:runner | Apache-2.0 | solo test |
+| AGP, Gradle, ktlint | Apache-2.0 / MIT | solo build |
