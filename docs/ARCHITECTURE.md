@@ -59,6 +59,7 @@ Vedi `.claude/agents/go-engine.md` per le responsabilità di dettaglio. I punti 
 - `core/data`: Room, DAO, repository, retention, export/import dello snapshot.
 - `core/model`: data class di dominio.
 - `feature/*`: UI e ViewModel per area.
+- `build-logic/` (da M1): included build con le convention plugin `hopwatch.android.{application,library,compose,room}` (ADR-058).
 
 ## Concorrenza e prestazioni
 - Go: una goroutine per direzione per flusso TCP e per associazione UDP (in M0 un socket upstream per 5-tupla, ADR-019); i pacchetti del TUN si elaborano sulla goroutine che legge il fd (`fdbased` con un solo processore, ADR-027). Pool di buffer (`sync.Pool`, 64 KB). Inattività: un unico sweeper per TCP, una deadline riarmata a ogni scadenza per UDP; nessun ticker a riposo.

@@ -78,12 +78,12 @@ Dal piano `docs/plans/M1.md` §3; diventano righe della tabella sotto quando ent
 
 | Componente | Versione prevista | Licenza | Dove | Passo |
 |---|---|---|---|---|
-| `androidx.room3:room3-runtime`, `room3-compiler` (KSP), `room3-paging`, plugin `androidx.room3` | 3.0.3 | Apache-2.0 | runtime (`:core:data`) e build | P0b |
-| `androidx.room3:room3-testing` | 3.0.3 | Apache-2.0 | solo test | P0b |
-| `androidx.sqlite:sqlite-framework` (SQLite di sistema, nessuna `.so`) | quella richiesta da Room 3.0.3 | Apache-2.0 | runtime | P0b |
-| `androidx.sqlite:sqlite-bundled-jvm` (solo se lo spike di P8a la rende utile) | idem | Apache-2.0 (SQLite pubblico dominio) | solo test | P8a |
+| `androidx.room3:room3-runtime`, `room3-compiler` (KSP), `room3-paging`, plugin `androidx.room3` | 3.0.3 (dichiarati in P0b) | Apache-2.0 | runtime (`:core:data`, nell'APK da P8a) e build | P0b |
+| `androidx.room3:room3-testing` | 3.0.3 (dichiarato in P0b) | Apache-2.0 | solo test | P0b |
+| `androidx.sqlite:sqlite-framework` (SQLite di sistema, nessuna `.so`) | 2.7.1 (quella richiesta da Room 3.0.3) | Apache-2.0 | runtime (nell'APK da P8a) | P0b |
+| `androidx.sqlite:sqlite-bundled-jvm` (SQLite per i test JVM dei DAO; mai nell'APK) | 2.7.1 (dichiarato in P0b) | Apache-2.0 (SQLite pubblico dominio) | solo test | P0b |
 | KSP (`com.google.devtools.ksp`) | 2.3.14 | Apache-2.0 | solo build | P0b |
-| `androidx.paging:paging-runtime`, `paging-compose`, `paging-testing` (test) | 3.5.3 | Apache-2.0 | runtime (feature) e test | P0b |
+| `androidx.paging:paging-common`, `paging-compose`, `paging-testing` (test); **non** `paging-runtime` (porta RecyclerView e LiveData, ADR-057) | 3.5.3 (dichiarati in P0b) | Apache-2.0 | runtime (feature, nell'APK da P9a) e test | P0b |
 | `github.com/oschwald/maxminddb-golang/v2` | v2.9.1 | ISC | runtime (`.so`) | P6 |
 | `golang.org/x/net/dns/dnsmessage` (modulo già nel grafo, ora linkato) | quella in `go.mod` | BSD-3 | runtime (`.so`) | P5a |
 | `github.com/maxmind/mmdbwriter` | ultima stabile in P6 | Apache-2.0 | solo test Go | P6 |
@@ -113,4 +113,4 @@ Ricavato da `engine/linked-packages.txt` (`make engine-deps-update`: `go list -d
 | com.google.guava:listenablefuture 1.0 | Apache-2.0 | runtime (solo l'interfaccia, nessun GMS né rete) |
 | junit 4.13.2 (hamcrest BSD-3) | EPL-1.0 | solo test, non distribuito |
 | kotlinx-coroutines-test, app.cash.turbine, androidx.test:runner | Apache-2.0 | solo test |
-| AGP, Gradle, ktlint | Apache-2.0 / MIT | solo build |
+| AGP, Gradle, ktlint, KSP 2.3.14, plugin `androidx.room3` 3.0.3, `kotlin-dsl` (Kotlin 2.3.21 incorporato in Gradle 9.6, solo per `build-logic`); dipendenze del compilatore di Room (`room3-compiler-processing`, KotlinPoet 2.0.0, auto-common 1.2.1, Guava 33.2.1, `java-diff-utils` 4.12, `sqlite-jdbc` 3.50.3.0: Apache-2.0; `checker-qual` 3.42.0: MIT), mai nell'APK | Apache-2.0 / MIT | solo build |

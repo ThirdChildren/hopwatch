@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Italian UI strings of :core:model (default locale). Each module keeps its own
+     strings, separate from :app (docs/plans/M1.md §2). -->
+<resources />

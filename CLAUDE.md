@@ -135,6 +135,8 @@ make apk-release   # make engine, poi :app:assembleRelease -> .../apk/release/ap
 make install       # adb install -r dell'APK debug (ANDROID_SERIAL per scegliere il device)
 make test-android GRADLE_FLAGS=--offline            # flag extra per Gradle
 cd android && ./gradlew ktlintFormat                # corregge lo stile Kotlin (.editorconfig)
+# Convention plugin in android/build-logic (included build): hopwatch.android.{application,library,compose,room} (ADR-058).
+# `./gradlew ktlintCheck` controlla anche build-logic. Schema Room esportato in android/core/data/schemas/ (versionato).
 # Test strumentale della VPN (fuori da make ci, serve un emulatore; docs/TESTING.md)
 python3 -m http.server 8765 --bind 127.0.0.1            # sull'host: 10.0.2.2:8765 dall'emulatore
 cd android && ./gradlew connectedDebugAndroidTest       # -Pandroid.testInstrumentationRunnerArguments.hostHttpPort=<porta>
@@ -168,6 +170,9 @@ adb shell dumpsys activity service dev.hopwatch/.vpn.HopVpnService   # stato + c
 - **Android 17, rete locale** (ADR-033): con targetSdk 37 i socket upstream (UID di HopWatch) verso la LAN richiedono `ACCESS_LOCAL_NETWORK`; senza, il TCP va in timeout e l'UDP dà `EPERM`, per tutte le app dietro la VPN.
 - **DNS senza `addDnsServer`** (ADR-034): le query non entrano nel TUN (`netd` usa la rete sottostante). Per vedere o intercettare il DNS serve il DNS fittizio; con l'upstream WireGuard senza DNS fittizio il DNS uscirebbe fuori dal tunnel.
 - **Builder**: mai `setBlocking` (il motore mette `O_NONBLOCK`); fd passato con `detachFd()`, lo chiude sempre il motore.
+- **KSP e checksum Gradle**: un modulo con `hopwatch.android.room` senza sorgenti Kotlin salta `kspDebugKotlin` senza risolvere il classpath di KSP; `--write-verification-metadata` non registra quelle voci e `make ci` (cache di configurazione attiva) fallisce la verifica. Prima di rigenerare `verification-metadata.xml` ogni modulo Room deve avere almeno un file `.kt`.
+- **`build-logic` e `gradle.properties`**: le proprietà di `android/gradle.properties` non valgono per l'included build; quelle del toolchain sono ripetute in `android/build-logic/gradle.properties`.
+- **`/tmp` è tmpfs** sulla macchina di sviluppo: una `GRADLE_USER_HOME` vuota sotto `/tmp` per rigenerare i checksum occupa RAM (≈ 1,4 GB); cancellarla subito dopo e non tenerne più d'una alla volta.
 - **gomobile**: supporta solo tipi semplici. Per gli eventi passare `[]byte` (protobuf o JSON) a batch, non struct o slice.
 
 ---

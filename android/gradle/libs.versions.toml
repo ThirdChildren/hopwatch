@@ -14,6 +14,13 @@ serialization = "1.13.0"
 junit = "4.13.2"
 turbine = "1.2.1"
 androidxTestRunner = "1.7.0"
+# M1 (docs/plans/M1.md §3, ADR-044). KSP 2.3.x is versioned independently of Kotlin;
+# 2.3.10+ works with the built-in Kotlin of AGP 9.
+ksp = "2.3.14"
+room3 = "3.0.3"
+# The androidx.sqlite version required by Room 3.0.3.
+sqlite = "2.7.1"
+paging = "3.5.3"
 
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
@@ -29,6 +36,24 @@ kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serializa
 junit = { module = "junit:junit", version.ref = "junit" }
 turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTestRunner" }
+androidx-room3-runtime = { module = "androidx.room3:room3-runtime", version.ref = "room3" }
+androidx-room3-compiler = { module = "androidx.room3:room3-compiler", version.ref = "room3" }
+androidx-room3-paging = { module = "androidx.room3:room3-paging", version.ref = "room3" }
+androidx-room3-testing = { module = "androidx.room3:room3-testing", version.ref = "room3" }
+# AndroidSQLiteDriver: system SQLite, no native library in the APK.
+androidx-sqlite-framework = { module = "androidx.sqlite:sqlite-framework", version.ref = "sqlite" }
+# Host-JVM SQLite for unit tests only; never in an APK configuration (docs/plans/M1.md §3).
+androidx-sqlite-bundled-jvm = { module = "androidx.sqlite:sqlite-bundled-jvm", version.ref = "sqlite" }
+# paging-common instead of paging-runtime: the latter adds RecyclerView and LiveData,
+# unused with Compose.
+androidx-paging-common = { module = "androidx.paging:paging-common", version.ref = "paging" }
+androidx-paging-compose = { module = "androidx.paging:paging-compose", version.ref = "paging" }
+androidx-paging-testing = { module = "androidx.paging:paging-testing", version.ref = "paging" }
+
+# Compile-only dependencies of the convention plugins (android/build-logic).
+android-gradle-api = { module = "com.android.tools.build:gradle-api", version.ref = "agp" }
+kotlin-gradle-plugin-api = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin-api", version.ref = "kotlin" }
+room3-gradle-plugin = { module = "androidx.room3:room3-gradle-plugin", version.ref = "room3" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
@@ -36,3 +61,11 @@ android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ktlint = { id = "org.jlleitschuh.gradle.ktlint", version.ref = "ktlintGradle" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+room3 = { id = "androidx.room3", version.ref = "room3" }
+
+# Convention plugins (android/build-logic).
+hopwatch-android-application = { id = "hopwatch.android.application" }
+hopwatch-android-library = { id = "hopwatch.android.library" }
+hopwatch-android-compose = { id = "hopwatch.android.compose" }
+hopwatch-android-room = { id = "hopwatch.android.room" }

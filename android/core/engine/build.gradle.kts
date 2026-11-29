@@ -1,32 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// compileSdk 37.2, minSdk 29, JDK 17, shared lint and ktlint come from
+// hopwatch.android.library (build-logic/).
 plugins {
-    alias(libs.plugins.android.library)
+    alias(libs.plugins.hopwatch.android.library)
     alias(libs.plugins.kotlin.serialization)
-    alias(libs.plugins.ktlint)
 }
 
 android {
     namespace = "dev.hopwatch.core.engine"
-    // API 37.2: Compose 1.13 (BOM 2026.11.01) requires compileSdk >= 37.1.
-    // targetSdk stays 37 (ADR-017).
-    compileSdk {
-        version =
-            release(37) {
-                minorApiLevel = 2
-            }
-    }
-    defaultConfig {
-        minSdk = 29
-    }
-    lint {
-        lintConfig = rootProject.file("lint.xml")
-        abortOnError = true
-    }
 }
 
 kotlin {
-    jvmToolchain(17)
     explicitApi()
 }
 
