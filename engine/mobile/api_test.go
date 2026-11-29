@@ -105,12 +105,16 @@ func TestStartStopLifecycle(t *testing.T) {
 		t.Fatal("the failed second Start stopped the running engine")
 	}
 
-	var stats map[string]int64
+	var stats map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(Stats()), &stats); err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-	if len(stats) != 11 {
-		t.Errorf("Stats has %d keys, want 11", len(stats))
+	// 11 keys of api.1, 6 added in M1-P2 (dialErrorsBy is an object).
+	if len(stats) != 17 {
+		t.Errorf("Stats has %d keys, want 17", len(stats))
+	}
+	if g := string(stats["goroutines"]); g == "0" || g == "" {
+		t.Errorf("goroutines = %q while running, want > 0", g)
 	}
 	if err := OnNetworkChanged(); err != nil {
 		t.Errorf("OnNetworkChanged = %v", err)
@@ -152,13 +156,17 @@ func TestOnNetworkChangedWhenStopped(t *testing.T) {
 }
 
 func TestStatsIsValidJSON(t *testing.T) {
-	var got map[string]int64
+	var got map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(Stats()), &got); err != nil {
 		t.Fatalf("Stats() is not valid JSON: %v", err)
 	}
-	for _, k := range []string{"uptimeMs", "protectErrors", "nonUnicastDropped"} {
+	for _, k := range []string{"uptimeMs", "protectErrors", "nonUnicastDropped", "dialErrorsBy", "goHeapBytes"} {
 		if _, ok := got[k]; !ok {
 			t.Errorf("Stats() is missing key %q", k)
 		}
+	}
+	// Stopped: every counter is zero, runtime metrics included.
+	if string(got["goroutines"]) != "0" || string(got["goHeapBytes"]) != "0" {
+		t.Errorf("runtime metrics while stopped = %s/%s, want 0", got["goroutines"], got["goHeapBytes"])
 	}
 }

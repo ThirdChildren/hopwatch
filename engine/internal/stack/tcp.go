@@ -57,7 +57,7 @@ func (st *Stack) handleTCP(r *tcp.ForwarderRequest) {
 	up, err := st.cfg.Dialer.DialTCP(ctx, dst)
 	cancel()
 	if err != nil {
-		st.countDialError(err)
+		st.countDialError(dst, err)
 		st.log.Debug("tcp dial failed", "dst", dst, "err", err)
 		return // deferred Complete(true): RST to the app
 	}

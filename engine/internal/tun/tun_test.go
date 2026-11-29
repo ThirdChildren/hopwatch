@@ -4,6 +4,8 @@ package tun
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -116,8 +118,8 @@ func TestNewClosesFdOnError(t *testing.T) {
 
 func TestReadWriteAndDetach(t *testing.T) {
 	fd, peer := pair(t)
-	closed := make(chan tcpip.Error, 1)
-	d, err := New(fd, 1500, func(err tcpip.Error) { closed <- err })
+	closed := make(chan ReadEnd, 1)
+	d, err := New(fd, 1500, func(end ReadEnd) { closed <- end })
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -156,10 +158,14 @@ func TestReadWriteAndDetach(t *testing.T) {
 		t.Fatalf("peer read (%x, %v), want %x", got[:n], err, out)
 	}
 
-	// Detaching stops the dispatcher (onClosed fires) before the fd is closed.
+	// Detaching stops the dispatcher (onClosed fires) before the fd is
+	// closed; the fd is healthy, so the cause is "none".
 	link.Attach(nil)
 	select {
-	case <-closed:
+	case end := <-closed:
+		if end.Cause != CauseNone || end.Errno != 0 {
+			t.Errorf("onClosed on detach = %+v, want cause none", end)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("onClosed not called on detach")
 	}
@@ -175,8 +181,8 @@ func TestReadWriteAndDetach(t *testing.T) {
 // engine_error.
 func TestReadErrorCallsOnClosed(t *testing.T) {
 	fd, peer := pair(t)
-	closed := make(chan tcpip.Error, 1)
-	d, err := New(fd, 1500, func(err tcpip.Error) { closed <- err })
+	closed := make(chan ReadEnd, 1)
+	d, err := New(fd, 1500, func(end ReadEnd) { closed <- end })
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -186,9 +192,12 @@ func TestReadErrorCallsOnClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case err := <-closed:
-		if err == nil {
-			t.Error("onClosed(nil), want an error")
+	case end := <-closed:
+		if end.Err == nil {
+			t.Error("onClosed without a gVisor error, want one")
+		}
+		if end.Cause != CauseEOF {
+			t.Errorf("cause = %+v, want eof", end)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("onClosed not called after the peer went away")
@@ -197,5 +206,89 @@ func TestReadErrorCallsOnClosed(t *testing.T) {
 	link.Close()
 	if err := d.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+// TestDetachWithPendingPacketKeepsIt: the check after a stop never reads a
+// healthy fd, even when a packet is waiting.
+func TestDetachWithPendingPacketKeepsIt(t *testing.T) {
+	fd, peer := pair(t)
+	closed := make(chan ReadEnd, 1)
+	d, err := New(fd, 1500, func(end ReadEnd) { closed <- end })
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	link := d.LinkEndpoint()
+	link.Attach(newRecorder())
+	link.Attach(nil)
+	<-closed
+	in := ipv4Packet([]byte("late"))
+	if _, err := unix.Write(peer, in); err != nil {
+		t.Fatal(err)
+	}
+	if end := probeFd(fd); end.Cause != CauseNone {
+		t.Errorf("probe with a pending packet = %+v, want none", end)
+	}
+	got := make([]byte, 2048)
+	if n, err := unix.Read(fd, got); err != nil || !bytes.Equal(got[:n], in) {
+		t.Errorf("pending packet consumed by the probe: read (%x, %v)", got[:n], err)
+	}
+	link.Close()
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if end := d.probe(); end.Cause != CauseBadFD {
+		t.Errorf("probe after Close = %+v, want badfd", end)
+	}
+}
+
+// TestProbeClasses covers the classes the engine logs at the end of the
+// read loop on real fds: an invalid fd and EIO (a pty master whose slave
+// is closed, like a TUN whose interface went away).
+func TestProbeClasses(t *testing.T) {
+	if end := probeFd(1 << 20); end.Cause != CauseBadFD || end.Errno != unix.EBADF {
+		t.Errorf("invalid fd: %+v, want badfd EBADF", end)
+	}
+	t.Run("eio", func(t *testing.T) {
+		master, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+		if err != nil {
+			t.Skipf("no /dev/ptmx: %v", err)
+		}
+		defer func() { _ = unix.Close(master) }()
+		if err := unix.IoctlSetPointerInt(master, unix.TIOCSPTLCK, 0); err != nil {
+			t.Skipf("unlockpt: %v", err)
+		}
+		n, err := unix.IoctlGetUint32(master, unix.TIOCGPTN)
+		if err != nil {
+			t.Skipf("ptsname: %v", err)
+		}
+		slave, err := unix.Open(fmt.Sprintf("/dev/pts/%d", n), unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Skipf("open pts: %v", err)
+		}
+		_ = unix.Close(slave)
+		if end := probeFd(master); end.Cause != CauseIO || end.Errno != unix.EIO {
+			t.Errorf("pty without slave: %+v, want io EIO", end)
+		}
+	})
+}
+
+func TestReadEndErrnoClasses(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{unix.EAGAIN, CauseNone},
+		{unix.EINTR, CauseNone},
+		{unix.EIO, CauseIO},
+		{unix.EBADF, CauseBadFD},
+		{unix.EBADFD, CauseBadFD},
+		{unix.ENOMEM, CauseOther},
+		{fmt.Errorf("wrapped: %w", unix.EIO), CauseIO},
+		{errors.New("not an errno"), CauseOther},
+	} {
+		if got := readEnd(tc.err); got.Cause != tc.want {
+			t.Errorf("readEnd(%v) = %+v, want %s", tc.err, got, tc.want)
+		}
 	}
 }

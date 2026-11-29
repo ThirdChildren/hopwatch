@@ -85,7 +85,7 @@ func (a *udpAssoc) run(gen context.Context) {
 	up, err := st.cfg.Dialer.DialUDP(ctx, a.dst)
 	cancel()
 	if err != nil {
-		st.countDialError(err)
+		st.countDialError(a.dst, err)
 		st.log.Debug("udp dial failed", "dst", a.dst, "err", err)
 		return
 	}

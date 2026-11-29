@@ -223,6 +223,9 @@ func TestEngineForwardsOverTunFd(t *testing.T) {
 	if !h.eng.Running() {
 		t.Error("Running() = false")
 	}
+	if s.Goroutines < 1 || s.GoHeapBytes <= 0 {
+		t.Errorf("Goroutines/GoHeapBytes = %d/%d, want > 0", s.Goroutines, s.GoHeapBytes)
+	}
 }
 
 // TestStopClosesFdAndGoroutines: Stop with an active TCP transfer and an
@@ -261,6 +264,11 @@ func TestStopClosesFdAndGoroutines(t *testing.T) {
 	if s := h.eng.Stats(); s.TCPActive != 0 || s.UDPActive != 0 {
 		t.Errorf("after Stop: TCPActive %d, UDPActive %d", s.TCPActive, s.UDPActive)
 	}
+	// The end of the read loop is logged at info during a stop too, with
+	// the state of the fd (healthy).
+	if !strings.Contains(h.logs.String(), `level=INFO msg="tun read loop ended" code=tun_read cause=none errno=none stopping=true`) {
+		t.Errorf("no info line for the end of the TUN read loop:\n%s", h.logs.String())
+	}
 	h.cleanup()
 	_ = c.Close()
 	_ = u.Close()
@@ -298,6 +306,10 @@ func TestTunFailureIsFatal(t *testing.T) {
 	if err := h.eng.Stop(); err != nil {
 		t.Errorf("Stop after a fatal error = %v, want nil", err)
 	}
+	// The cause is logged at info, without addresses.
+	if !strings.Contains(h.logs.String(), `level=INFO msg="tun read loop ended" code=tun_read cause=eof errno=none stopping=false`) {
+		t.Errorf("no info line with the cause of the TUN failure:\n%s", h.logs.String())
+	}
 }
 
 func TestNetworkChangedResetsFlows(t *testing.T) {
@@ -332,6 +344,9 @@ func TestNetworkChangedResetsFlows(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	roundTrip(t, u, "after") // a new association on the new network
+	if got := h.eng.Stats().NetworkChanges; got != 1 {
+		t.Errorf("NetworkChanges = %d, want 1", got)
+	}
 }
 
 func TestProtectRefusedIsReportedOnce(t *testing.T) {

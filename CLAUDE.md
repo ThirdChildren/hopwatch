@@ -85,7 +85,11 @@ Tenerli allineati qui. Motore Go (P1 di M0), Android (P2), CI (P3), dataset (P4)
 
 ```bash
 # Motore Go (target del Makefile alla radice; `make help` li elenca)
-make test-engine   # gofmt -l vuoto, go mod tidy -diff, go vet ./..., go test -race ./...
+make test-engine   # gofmt -l vuoto, go mod tidy -diff, go vet ./..., check-engine-deps, go test -race ./...
+make check-engine-deps   # engine/linked-packages.txt = package non standard linkati in libgojni.so
+                         #   (go list -deps per android arm64/arm/amd64 + glue gomobile; non serve l'NDK)
+make engine-deps-update  # rigenera engine/linked-packages.txt: prima verificare in docs/DATA_SOURCES.md
+                         #   la licenza di ogni modulo nuovo (ADR-047, ADR-055)
 make engine-tools  # gomobile e gobind in .tools/bin, alla versione di golang.org/x/mobile in engine/go.mod
 make engine        # gomobile bind (arm64 + arm + amd64, -androidapi 29, -javapkg dev.hopwatch.engine, 16 KB)
                    #   da una copia neutra in ENGINE_STAGE (/tmp/hopwatch-build/engine), ADR-023
@@ -148,6 +152,7 @@ adb shell dumpsys activity service dev.hopwatch/.vpn.HopVpnService   # stato + c
 ## Gotcha tecnici (leggili prima di scrivere codice di rete)
 
 - **gVisor da Go module**: usare il branch `go` (`go get gvisor.dev/gvisor@go`). Il branch master non è un modulo Go compilabile.
+- **Guardia del dial** (ADR-028, ADR-047, ADR-054): fuori da `internal/upstream` niente socket, risoluzioni, syscall di rete (anche con numero non verificabile), processi figli, cgo, `//go:linkname` o file `.s`/`.syso`. Ogni regola nuova va con una controprova in `engine/internal/upstream/testdata/nodial/`.
 - **Loop di routing**: ogni socket in uscita creato dal motore va **protetto** con `VpnService.protect(fd)` tramite callback verso Kotlin. Lo stesso vale per il socket UDP di wireguard-go e per le sonde.
 - **Attribuzione all'app**: `ConnectivityManager.getConnectionOwnerUid()` (API 29+) è chiamabile **solo dalla VPN attiva**. Usa la 5-tupla vista dall'app (IP/porta sorgente nel TUN). Mettere in cache il risultato per flusso.
 - **DNS**: le query passano da `netd`, quindi l'UID non è affidabile sui pacchetti UDP/53. Attribuire i nomi tramite cache IP→nome e correlazione con il flusso successivo.

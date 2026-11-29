@@ -2,10 +2,15 @@
 
 package engine
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"runtime/metrics"
 
-// Stats is the api.1 snapshot returned by mobile.Stats as JSON. Later API
-// levels may add fields but never remove or rename existing ones.
+	"github.com/ThirdChildren/hopwatch/engine/internal/stack"
+)
+
+// Stats is the snapshot returned by mobile.Stats as JSON (docs/ENGINE_API.md).
+// Later API levels may add fields but never remove or rename existing ones.
 type Stats struct {
 	UptimeMs          int64 `json:"uptimeMs"`
 	TCPActive         int64 `json:"tcpActive"`
@@ -18,6 +23,23 @@ type Stats struct {
 	ProtectErrors     int64 `json:"protectErrors"`
 	UDPDropped        int64 `json:"udpDropped"`
 	NonUnicastDropped int64 `json:"nonUnicastDropped"`
+
+	// Added in M1-P2, compatible with api.1.
+	DialErrorsV4   int64        `json:"dialErrorsV4"`
+	DialErrorsV6   int64        `json:"dialErrorsV6"`
+	DialErrorsBy   DialErrorsBy `json:"dialErrorsBy"`
+	NetworkChanges int64        `json:"networkChanges"`
+	Goroutines     int64        `json:"goroutines"`
+	GoHeapBytes    int64        `json:"goHeapBytes"`
+}
+
+// DialErrorsBy splits Stats.DialErrors by cause; the fields add up to it.
+type DialErrorsBy struct {
+	Refused     int64 `json:"refused"`
+	Timeout     int64 `json:"timeout"`
+	Unreachable int64 `json:"unreachable"`
+	Permission  int64 `json:"permission"`
+	Other       int64 `json:"other"`
 }
 
 // JSON encodes the snapshot. Stats only holds integers, so encoding cannot
@@ -28,4 +50,45 @@ func (s Stats) JSON() string {
 		return "{}"
 	}
 	return string(b)
+}
+
+// Runtime metrics read by Stats. runtime/metrics does not stop the world,
+// unlike runtime.ReadMemStats.
+const (
+	metricGoroutines = "/sched/goroutines:goroutines"
+	// Bytes of heap memory occupied by objects, live or not yet swept: the
+	// equivalent of MemStats.HeapAlloc.
+	metricHeapObjects = "/memory/classes/heap/objects:bytes"
+)
+
+// readRuntime returns the number of goroutines and the heap bytes of the
+// process (every engine instance shares them; gomobile runs one).
+func readRuntime() (goroutines, heapBytes int64) {
+	samples := [2]metrics.Sample{{Name: metricGoroutines}, {Name: metricHeapObjects}}
+	metrics.Read(samples[:])
+	return metricInt(samples[0]), metricInt(samples[1])
+}
+
+// metricInt returns an integer metric, or 0 if the runtime does not
+// support it (KindBad).
+func metricInt(s metrics.Sample) int64 {
+	if s.Value.Kind() != metrics.KindUint64 {
+		return 0
+	}
+	v := s.Value.Uint64()
+	if v > 1<<63-1 {
+		return 1<<63 - 1
+	}
+	return int64(v)
+}
+
+// dialErrorsBy converts the per-class counters.
+func dialErrorsBy(c *stack.Counters) DialErrorsBy {
+	return DialErrorsBy{
+		Refused:     c.DialErrorsBy[stack.DialRefused].Load(),
+		Timeout:     c.DialErrorsBy[stack.DialTimeout].Load(),
+		Unreachable: c.DialErrorsBy[stack.DialUnreachable].Load(),
+		Permission:  c.DialErrorsBy[stack.DialPermission].Load(),
+		Other:       c.DialErrorsBy[stack.DialOther].Load(),
+	}
 }

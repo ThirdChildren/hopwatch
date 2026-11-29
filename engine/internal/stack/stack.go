@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -222,14 +223,16 @@ func (st *Stack) recoverFlow(component string, cleanup func()) {
 	}
 }
 
-// countDialError classifies a failed upstream dial.
-func (st *Stack) countDialError(err error) {
+// countDialError counts a failed upstream dial towards dst: protection
+// failures in ProtectErrors, everything else in DialErrors by family and
+// class.
+func (st *Stack) countDialError(dst netip.AddrPort, err error) {
 	if errors.Is(err, upstream.ErrProtect) {
 		st.cnt.ProtectErrors.Add(1)
 		st.log.Warn("upstream socket protection failed")
 		return
 	}
-	st.cnt.DialErrors.Add(1)
+	st.cnt.addDialError(dst, err)
 }
 
 // ResetUpstream closes every forwarded connection: TCP apps get a RST, UDP
@@ -245,6 +248,7 @@ func (st *Stack) ResetUpstream() {
 	st.gen, st.genCancel = context.WithCancel(context.Background())
 	flows, assocs := st.snapshotLocked()
 	st.mu.Unlock()
+	st.cnt.NetworkChanges.Add(1)
 	for _, f := range flows {
 		f.abort()
 	}

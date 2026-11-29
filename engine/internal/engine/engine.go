@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 
 	"github.com/ThirdChildren/hopwatch/engine/internal/stack"
@@ -131,11 +133,33 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 // onTunClosed runs on the link dispatcher goroutine when the TUN read loop
 // ends. During Stop that is expected; otherwise the TUN is gone: report a
 // fatal error and stop. It must not block (the stack waits for it).
-func (e *Engine) onTunClosed(tcpip.Error) {
-	if e.stopping.Load() {
+//
+// The cause is logged at info in both cases (ADR-047), so that a TUN that
+// fails while the app is stopping the VPN (e.g. after a revocation) is
+// still visible. The line holds no address.
+func (e *Engine) onTunClosed(end tun.ReadEnd) {
+	stopping := e.stopping.Load()
+	attrs := []any{"code", CodeTunRead, "cause", end.Cause, "errno", errnoName(end.Errno), "stopping", stopping}
+	if end.Err != nil {
+		attrs = append(attrs, "tcpip", end.Err.String())
+	}
+	e.log.Info("tun read loop ended", attrs...)
+	if stopping {
 		return
 	}
 	e.fatal(CodeTunRead, "reading from the TUN failed")
+}
+
+// errnoName returns the symbolic name of errno (EIO, EBADFD...), "none"
+// for 0.
+func errnoName(errno unix.Errno) string {
+	if errno == 0 {
+		return "none"
+	}
+	if name := unix.ErrnoName(errno); name != "" {
+		return name
+	}
+	return strconv.Itoa(int(errno))
 }
 
 func (e *Engine) onTunWriteError(tcpip.Error) {
@@ -209,9 +233,10 @@ func (e *Engine) NetworkChanged() {
 	e.st.ResetUpstream()
 }
 
-// Stats returns a snapshot of the counters.
+// Stats returns a snapshot of the counters and of the Go runtime.
 func (e *Engine) Stats() Stats {
 	c := &e.cnt
+	goroutines, heap := readRuntime()
 	return Stats{
 		UptimeMs:          time.Since(e.started).Milliseconds(),
 		TCPActive:         c.TCPActive.Load(),
@@ -224,5 +249,11 @@ func (e *Engine) Stats() Stats {
 		ProtectErrors:     c.ProtectErrors.Load(),
 		UDPDropped:        c.UDPDropped.Load(),
 		NonUnicastDropped: c.NonUnicastDropped.Load(),
+		DialErrorsV4:      c.DialErrorsV4.Load(),
+		DialErrorsV6:      c.DialErrorsV6.Load(),
+		DialErrorsBy:      dialErrorsBy(c),
+		NetworkChanges:    c.NetworkChanges.Load(),
+		Goroutines:        goroutines,
+		GoHeapBytes:       heap,
 	}
 }

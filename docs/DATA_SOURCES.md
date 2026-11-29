@@ -95,7 +95,7 @@ Nessun componente nuovo per il DoT (ADR-051): `crypto/tls` e `crypto/x509` sono 
 
 ## Componenti software (verificato in P8, 2026-11-28)
 
-Ricavato da `GOOS=android GOARCH=arm64 go list -deps ./mobile/...` (ciò che finisce in `libgojni.so`) e da `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` (identica a quella debug, 106 moduli). `go list -m all` elenca anche moduli del `go.mod` di gVisor (cloud.google.com/go, opentelemetry, grpc, k8s) che **non** sono linkati. Note di rilascio dell'APK della CI: senza `make geodata` i dataset non sono inclusi.
+Ricavato da `engine/linked-packages.txt` (`make engine-deps-update`: `go list -deps` per android arm64, arm e amd64 di `./mobile` e della glue `golang.org/x/mobile/bind/seq`, cioè ciò che finisce in `libgojni.so`; `make test-engine` fallisce se cambia, ADR-055) e da `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` (identica a quella debug, 106 moduli). `go list -m all` elenca anche moduli del `go.mod` di gVisor (cloud.google.com/go, opentelemetry, grpc, k8s) che **non** sono linkati. Note di rilascio dell'APK della CI: senza `make geodata` i dataset non sono inclusi.
 
 | Componente | Licenza | Dove |
 |---|---|---|

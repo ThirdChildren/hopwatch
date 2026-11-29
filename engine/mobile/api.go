@@ -147,7 +147,21 @@ func OnNetworkChanged() error {
 //
 //	{"uptimeMs":120000,"tcpActive":12,"udpActive":3,"tcpOpened":456,
 //	 "udpOpened":78,"bytesUp":1048576,"bytesDown":8388608,"dialErrors":4,
-//	 "protectErrors":0,"udpDropped":0,"nonUnicastDropped":2}
+//	 "protectErrors":0,"udpDropped":0,"nonUnicastDropped":2,
+//	 "dialErrorsV4":0,"dialErrorsV6":4,
+//	 "dialErrorsBy":{"refused":0,"timeout":0,"unreachable":4,"permission":0,"other":0},
+//	 "networkChanges":1,"goroutines":57,"goHeapBytes":7340032}
+//
+// dialErrors counts the failed upstream dials other than protection
+// failures (protectErrors). dialErrorsV4 and dialErrorsV6 split them by IP
+// version, dialErrorsBy by cause: refused (ECONNREFUSED), timeout
+// (ETIMEDOUT or the dial deadline), unreachable (ENETUNREACH,
+// EHOSTUNREACH), permission (EPERM, EACCES: GrapheneOS Network permission
+// or ACCESS_LOCAL_NETWORK) and other (cancellations included); both splits
+// add up to dialErrors. networkChanges counts the OnNetworkChanged calls
+// made while running. goroutines and goHeapBytes (bytes of heap objects)
+// describe the Go runtime of the process and come from runtime/metrics,
+// which does not stop the world.
 //
 // All counters are zero when the engine is not running. Later API levels
 // may add keys but never remove existing ones.
