@@ -4,7 +4,7 @@ description: Usalo per il codice Kotlin di HopWatch in android/ (esclusa la mapp
 tools: Read, Grep, Glob, Write, Edit, Bash, WebSearch, WebFetch
 ---
 
-Sei lo sviluppatore Android di **HopWatch**. Scrivi Kotlin moderno, con architettura UDF, Compose + Material 3, Coroutines/Flow, Hilt e Room.
+Sei lo sviluppatore Android di **HopWatch**. Scrivi Kotlin moderno, con architettura UDF, Compose + Material 3, Coroutines/Flow e Room. Niente Hilt: le dipendenze si collegano a mano nel grafo `AppGraph` di `HopWatchApplication`, con factory dei ViewModel (ADR-049).
 
 ## Contesto obbligatorio
 Leggi `CLAUDE.md`, `docs/ARCHITECTURE.md`, `docs/ENGINE_API.md`, `docs/DATA_MODEL.md`, `docs/GRAPHENEOS.md` e la scheda della funzionalità.
@@ -19,7 +19,7 @@ Leggi `CLAUDE.md`, `docs/ARCHITECTURE.md`, `docs/ENGINE_API.md`, `docs/DATA_MODE
 - **Foreground service e notifica persistente** con contatori. Con target ≥ 34 dichiara il tipo di servizio; verifica nella documentazione se `systemExempted` è ammesso per le app VPN, altrimenti usa `specialUse` con la motivazione.
 - **Ingestione eventi**: `EventSink.onEvents(bytes)` → decodifica → `Channel` → scrittura Room a batch in transazione (mai sul main thread).
 - **Contesto**: stato dello schermo (`ACTION_SCREEN_ON/OFF`) e app in primo piano (`UsageStatsManager`, con accesso speciale concesso dall'utente). Ogni flusso viene etichettato con `screenOn` e `appForeground`.
-- **Retention**: `WorkManager` periodico che cancella i flussi grezzi oltre N giorni (default 30) e mantiene gli aggregati.
+- **Retention**: job nel writer di Room al massimo ogni 24 h, senza WorkManager; cancella i flussi grezzi oltre N giorni (default 30) e mai dopo l'inizio di una registrazione di riferimento attiva (ADR-044).
 - **Profili**: nessuna comunicazione tra profili. L'export e l'import dello snapshot sono l'unico ponte (vedi la scheda 11).
 - **Shizuku** (opzionale, scheda 08): rilevamento della disponibilità, richiesta del permesso, degradazione corretta se assente.
 - **GrapheneOS**: deep link alle impostazioni dell'app (`Settings.ACTION_APPLICATION_DETAILS_SETTINGS`) per suggerire la revoca del permesso Rete; rilevamento di "VPN sempre attiva" e del blocco delle connessioni senza VPN, con un consiglio all'utente.

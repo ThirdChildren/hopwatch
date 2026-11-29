@@ -33,7 +33,7 @@ L'app analizza i **metadati** (chi, verso dove, quando, quanto). Non legge i con
 | App | **Kotlin**, **Jetpack Compose**, Material 3 | minSdk 29, target = ultima stabile |
 | Persistenza | **Room** (SQLite) | schema in `docs/DATA_MODEL.md` |
 | Async | Coroutines + Flow | |
-| DI | Hilt | |
+| DI | **Grafo manuale** (`AppGraph`) | niente Hilt né altri framework di DI (ADR-049) |
 | Mappa | **MapLibre Native Android** | basemap offline Natural Earth; tile online opt-in |
 | GeoIP | **DB-IP Lite** (MMDB, CC BY 4.0) | country + ASN nell'APK, city opzionale |
 | Permessi avanzati | **Shizuku** (opzionale) | AppOps per correlare l'accesso alla posizione |
