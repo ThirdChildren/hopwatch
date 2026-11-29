@@ -92,7 +92,7 @@ make engine-deps-update  # rigenera engine/linked-packages.txt: prima verificare
                          #   la licenza di ogni modulo nuovo (ADR-047, ADR-055)
 make engine-tools  # gomobile e gobind in .tools/bin, alla versione di golang.org/x/mobile in engine/go.mod
 make engine        # gomobile bind (arm64 + arm + amd64, -androidapi 29, -javapkg dev.hopwatch.engine, 16 KB)
-                   #   da una copia neutra in ENGINE_STAGE (/tmp/hopwatch-build/engine), ADR-023
+                   #   da una copia neutra in ENGINE_STAGE (/var/tmp/hopwatch-build/engine, TMPDIR accanto), ADR-023
                    #   -> android/core/engine/libs/engine.aar (non versionato)
 make check-16k     # ABI arm64-v8a, armeabi-v7a, x86_64 presenti; LOAD a 16 KB solo per i 64 bit
 make check-paths   # $HOME/nome utente in engine.aar e negli APK: avviso (debug), errore (release o CHECK_PATHS_STRICT=1,
@@ -142,9 +142,10 @@ python3 -m http.server 8765 --bind 127.0.0.1            # sull'host: 10.0.2.2:87
 cd android && ./gradlew connectedDebugAndroidTest       # -Pandroid.testInstrumentationRunnerArguments.hostHttpPort=<porta>
                                                         #   disinstalla l'app alla fine
 adb shell dumpsys activity service dev.hopwatch/.vpn.HopVpnService   # stato + contatori del motore (niente IP)
-# Dipendenze nuove o aggiornate: rigenerare i checksum (gradle/verification-metadata.xml) con
-#   cd android && ./gradlew --write-verification-metadata sha256 --no-configuration-cache --rerun-tasks \
-#     help testDebugUnitTest lint ktlintCheck assembleDebug assembleRelease assembleDebugAndroidTest
+# Dipendenze nuove o aggiornate: rigenerare i checksum (gradle/verification-metadata.xml) solo su main con
+make deps-checksums  # Gradle home vuota in /var/tmp/hopwatch-gradle-home (700, fa da lock: una alla volta),
+                     #   --write-verification-metadata sha256 --rerun-tasks su help testDebugUnitTest lint ktlintCheck
+                     #   assembleDebug assembleRelease assembleDebugAndroidTest; cancellata appena Gradle esce
 # Lanciando ./gradlew a mano con un JDK diverso dal 17, Gradle trova il toolchain 17 da
 # JAVA17_HOME o JAVA_HOME_17_X64 (gradle.properties); non lo scarica mai.
 ```
@@ -172,7 +173,7 @@ adb shell dumpsys activity service dev.hopwatch/.vpn.HopVpnService   # stato + c
 - **Builder**: mai `setBlocking` (il motore mette `O_NONBLOCK`); fd passato con `detachFd()`, lo chiude sempre il motore.
 - **KSP e checksum Gradle**: un modulo con `hopwatch.android.room` senza sorgenti Kotlin salta `kspDebugKotlin` senza risolvere il classpath di KSP; `--write-verification-metadata` non registra quelle voci e `make ci` (cache di configurazione attiva) fallisce la verifica. Prima di rigenerare `verification-metadata.xml` ogni modulo Room deve avere almeno un file `.kt`.
 - **`build-logic` e `gradle.properties`**: le proprietà di `android/gradle.properties` non valgono per l'included build; quelle del toolchain sono ripetute in `android/build-logic/gradle.properties`.
-- **`/tmp` è tmpfs** sulla macchina di sviluppo: una `GRADLE_USER_HOME` vuota sotto `/tmp` per rigenerare i checksum occupa RAM (≈ 1,4 GB); cancellarla subito dopo e non tenerne più d'una alla volta.
+- **`/tmp` è tmpfs** sulla macchina di sviluppo (in P0b la sua RAM non è bastata, exit 137): le cartelle temporanee pesanti stanno su disco in `/var/tmp/hopwatch-*` (`SCRATCH_ROOT`), percorsi senza `$HOME` né nome utente, permessi 700. `ENGINE_STAGE` di default `/var/tmp/hopwatch-build/engine`; ogni worktree in parallelo usa il suo (`ENGINE_STAGE=/var/tmp/hopwatch-build-<passo>/engine`). I worktree in parallelo condividono la normale Gradle home dell'utente (i lock li gestisce Gradle); una Gradle home vuota (≈ 1,4 GB) serve solo per i checksum, con `make deps-checksums`: una alla volta, cancellata subito dopo.
 - **gomobile**: supporta solo tipi semplici. Per gli eventi passare `[]byte` (protobuf o JSON) a batch, non struct o slice.
 
 ---

@@ -48,7 +48,17 @@ ENGINE_CGO_LDFLAGS := -Wl,-z,max-page-size=16384
 # (`=> <dir> (devel)`), even with -trimpath; -ffile-prefix-map does not help
 # (ADR-023). The engine is therefore bound from a copy in a neutral directory
 # that contains neither $$HOME nor the user name.
-ENGINE_STAGE       ?= /tmp/hopwatch-build/engine
+# Scratch space lives on disk under SCRATCH_ROOT, not in /tmp: /tmp is a tmpfs
+# on the development machine and parallel builds there ran out of RAM (exit
+# 137). Every scratch directory is /var/tmp/hopwatch-*, mode 700, owned by us.
+# Parallel worktrees each pass their own ENGINE_STAGE (M1 §6.1), e.g.
+# ENGINE_STAGE=/var/tmp/hopwatch-build-p3/engine.
+SCRATCH_ROOT       ?= /var/tmp
+ENGINE_STAGE       ?= $(SCRATCH_ROOT)/hopwatch-build/engine
+# gomobile and the go command keep their work directories in TMPDIR; it sits
+# next to the stage, inside the same private parent.
+ENGINE_STAGE_PARENT = $(patsubst %/,%,$(dir $(ENGINE_STAGE)))
+ENGINE_TMP          = $(ENGINE_STAGE_PARENT)/tmp
 
 # Non-standard Go packages linked into libgojni.so (ADR-047): the engine for
 # every ABI of ENGINE_TARGETS plus the gomobile glue (bind/seq, imported by the
@@ -142,15 +152,16 @@ engine: engine-tools check-ndk check-jdk17 ## Build android/core/engine/libs/eng
 	@mkdir -p "$(dir $(ENGINE_AAR))"
 	@# The stage path is predictable: it must be ours and private, or another
 	@# local user could swap the sources before gomobile bind runs.
-	@parent="$(patsubst %/,%,$(dir $(ENGINE_STAGE)))"; \
+	@parent="$(ENGINE_STAGE_PARENT)"; \
 	mkdir -p -m 700 "$$parent"; \
 	if [ "$$(stat -c %u "$$parent")" = "$$(id -u)" ]; then chmod 700 "$$parent"; fi; \
-	mkdir -p "$(ENGINE_STAGE)"; \
 	if [ "$$(stat -c %u "$$parent")" != "$$(id -u)" ] || [ "$$(stat -c %a "$$parent")" != 700 ]; then \
 	  echo "ENGINE_STAGE parent $$parent must be owned by $$(id -un) with mode 700" >&2; exit 1; \
-	fi
+	fi; \
+	mkdir -p "$(ENGINE_STAGE)" "$(ENGINE_TMP)"
 	rsync -a --delete "$(ENGINE_DIR)/" "$(ENGINE_STAGE)/"
 	cd "$(ENGINE_STAGE)" && \
+	  TMPDIR="$(ENGINE_TMP)" \
 	  PATH="$(TOOLS_BIN):$(JAVA17_HOME)/bin:$$PATH" \
 	  JAVA_HOME="$(JAVA17_HOME)" \
 	  ANDROID_HOME="$(ANDROID_HOME)" \
@@ -208,6 +219,28 @@ apk-release: engine ## Build the engine, then the unsigned release APK (no signi
 	@echo "apk-release: $(APK_RELEASE) (unsigned, $$(du -h "$(APK_RELEASE)" | cut -f1))"
 	@# Ties the artifact to this build log (compare before signing, see M0 §13).
 	@echo "apk-release: sha256 $$(sha256sum "$(APK_RELEASE)" | cut -d' ' -f1)"
+
+# Dependency checksums are regenerated from an empty Gradle home, so that every
+# artifact is downloaded and recorded (M1 §6.1: only on main, in a commit of
+# its own). One at a time: the fixed name doubles as a lock, and the directory
+# (≈ 1.4 GB) is removed as soon as Gradle exits. Parallel worktrees never use
+# this target; they share the normal Gradle home of the user.
+GRADLE_SCRATCH_HOME ?= $(SCRATCH_ROOT)/hopwatch-gradle-home
+CHECKSUM_TASKS      := help testDebugUnitTest lint ktlintCheck assembleDebug assembleRelease assembleDebugAndroidTest
+
+.PHONY: deps-checksums
+deps-checksums: check-jdk17 check-aar ## Regenerate android/gradle/verification-metadata.xml from an empty Gradle home in /var/tmp
+	@home="$(GRADLE_SCRATCH_HOME)"; \
+	case "$$home" in "$(HOME)"*|*"$$(id -un)"*|/|"") \
+	  echo "GRADLE_SCRATCH_HOME=$$home must not contain HOME or the user name" >&2; exit 1;; esac; \
+	if ! mkdir -m 700 "$$home" 2>/dev/null; then \
+	  echo "deps-checksums: $$home already exists: another regeneration is running," >&2; \
+	  echo "or a previous one was interrupted (check, then remove it)" >&2; exit 1; \
+	fi; \
+	trap 'rm -rf "$$home"' EXIT; \
+	cd "$(ANDROID_DIR)" && GRADLE_USER_HOME="$$home" JAVA_HOME="$(JAVA17_HOME)" ANDROID_HOME="$(ANDROID_HOME)" \
+	  ./gradlew --console=plain --no-daemon --write-verification-metadata sha256 \
+	    --no-configuration-cache --rerun-tasks $(CHECKSUM_TASKS)
 
 .PHONY: install
 install: ## Install the debug APK with adb (set ANDROID_SERIAL to pick a device)
