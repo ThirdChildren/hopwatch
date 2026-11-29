@@ -11,6 +11,8 @@ Ogni milestone termina con: test verdi, verifica su Pixel/GrapheneOS, `privacy-r
 
 ## M1 — Cattura e riferimento pulito (F01, F11)
 - Tracker dei flussi, UID, DNS intercept, SNI, eventi a batch → Room.
+- DNS inoltrato in DoT verso un resolver configurabile (default Quad9), senza fallback in chiaro di default (ADR-051).
+- Dataset GeoIP nell'APK di release, con mirror nelle Release del repository (ADR-048).
 - Lista connessioni live e storico, dettaglio, filtri base.
 - GeoIP country + ASN nei flussi.
 - **Snapshot di riferimento**: creazione, export JSON, import, confronto base.

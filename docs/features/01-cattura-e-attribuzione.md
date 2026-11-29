@@ -1,44 +1,55 @@
 # 01 — Cattura e attribuzione
 
-**Milestone**: M0 (forwarding), M1 (analisi), M2 (QUIC), M8 (PCAP) · **Agenti**: go-engine, android-app
+**Milestone**: M0 (forwarding), M1 (DNS fittizio e DoT, UID, SNI, GeoIP, Room, lista), M2 (QUIC), M8 (PCAP) · **Agenti**: go-engine, android-app
 
 ## Obiettivo
 Vedere ogni connessione IP del profilo corrente con app, destinazione, nome, volumi e contesto, senza rompere la rete.
 
 ## Comportamento
-- Pulsante Avvia/Ferma più tile Quick Settings. Notifica persistente con "N connessioni attive · X MB oggi".
-- Lista connessioni live: icona dell'app, dominio (o IP), bandiera del paese, organizzazione, ↑/↓, durata, badge (🌙 schermo spento, ⚠ avviso, 🔒 tracker).
-- Dettaglio del flusso: tutti i campi di `flows` più geo, plausibilità, eventi correlati, pulsante "Mostra sulla mappa" e "Traccia percorso".
+- Pulsante Avvia/Ferma più tile Quick Settings (dopo M1). Notifica persistente; i contatori "N connessioni attive · X MB oggi" arrivano dopo M1 (aggiornamenti periodici = batteria, `docs/plans/M1.md` §1).
+- Lista connessioni live e storico (M1, Paging 3 su Room): icona dell'app, dominio (o IP), codice o bandiera del paese, organizzazione ASN, ↑/↓, durata, badge 🌙 schermo spento (⚠ avviso e 🔒 tracker dalle milestone delle schede 05 e 07). Filtri: app, dominio, paese, protocollo, intervallo, "mostra tentativi falliti" (nascosti di default).
+- Dettaglio del flusso: tutti i campi di `flows` (`DATA_MODEL.md`), sessione, query DNS correlate (stesso IP entro 30 s prima dell'apertura); plausibilità, "Mostra sulla mappa" (M2) e "Traccia percorso" (M3).
 
 ## Design tecnico
-- Builder VPN: vedi `.claude/agents/android-app.md`. Il DNS fittizio `10.111.222.2` forza le query delle app verso il motore (da M1).
+- Builder VPN: vedi `.claude/agents/android-app.md`. Il DNS fittizio `10.111.222.2` forza le query delle app verso il motore (da M1, vedi sotto).
 - **M0 (solo forwarding, piano in `docs/plans/M0.md`)**: nessun `addDnsServer`: le query DNS **non** attraversano il TUN e il motore non le vede (ADR-034, che corregge ADR-013; vedi sotto); TCP "dial-first" con RST se l'upstream fallisce (ADR-012); UDP con un socket upstream per 5-tupla (ADR-019); l'app non si esclude dalla propria VPN (ADR-014); foreground service `systemExempted` (ADR-011); ICMP non inoltrato e nessuna risposta sintetica agli echo; multicast e broadcast scartati (`nonUnicastDropped`). Dettagli dell'implementazione in ADR-027: timeout di inattività 2 h per TCP e 60 s per UDP (10 s sulla porta 53), al massimo 4096 associazioni UDP, errore fatale del TUN → `engine_error` e stop. Tutti i socket in uscita passano da `internal/upstream` e sono protetti prima di `connect()` (ADR-028).
 - **M0, lato Android (P6)**: `HopVpnService` (`android/app/.../vpn/`). `TunConfig.m0` è una funzione pura (indirizzi `10.111.222.1/30` e `fd00:6877::1/126`, route `0.0.0.0/0` e `::/0`, MTU 1500, nessun DNS, `setMetered(false)`), applicata al `Builder` tramite l'interfaccia `TunBuilder`, che non ha né `setBlocking` né `addDisallowedApplication`. `EngineClient` (`:core:engine`) controlla `api.N` **prima** di aprire il TUN, così un fd staccato con `detachFd()` va sempre al motore; serializza `start`/`stop` con un mutex su `Dispatchers.IO`; `onEvents` accoda soltanto, e un `engine_error` fatale porta a `stop()` e allo stato `Failed` fuori dal thread Go. Il servizio poi chiude la VPN e mostra una notifica d'errore (se nel frattempo il consenso è stato revocato, nessuna notifica: la VPN risulta solo spenta). Stato condiviso servizio ↔ UI in `VpnStateHolder` (`Off`, `Starting`, `On(alwaysOn, lockdown)`, `Stopping`, `Error(reason)`). Cambio di rete: `NetworkMonitor` (`registerBestMatchingNetworkCallback` da API 31, `registerNetworkCallback` con priorità ethernet > Wi-Fi > cellulare su API 29–30) → `OnNetworkChanged()` solo quando cambia la rete sottostante usata, con debounce di 1 s.
 - **DNS in M0, osservato in P6 sugli emulatori API 29 e 37**: senza `addDnsServer` le query **non** attraversano il TUN. Dopo la navigazione `udpOpened` resta 0 e non compaiono flussi verso la porta 53 o la 853: `netd` risolve direttamente sulla rete sottostante con i suoi DNS. Funziona, ma il motore non vede il DNS, e con l'upstream WireGuard (M5) il DNS uscirebbe fuori dal tunnel. L'intercettazione di M1 richiede quindi `addDnsServer` (DNS fittizio). **Confermato sul Pixel in P7** (`docs/plans/M0-P7.md`, punto 13) con Private DNS automatico, disattivato e "nome host". La UI lo dice tra i limiti ("Cosa HopWatch non vede") e nel testo dello stato.
 - **Android 17 (targetSdk 37) e rete locale**: con la "local network protection" i socket upstream del motore, che appartengono all'UID di HopWatch, non raggiungono gli indirizzi della LAN senza il permesso di runtime `ACCESS_LOCAL_NETWORK` (gruppo "Dispositivi nelle vicinanze"). Senza, con la VPN attiva **nessuna** app raggiunge router, stampanti o TV. HopWatch lo chiede insieme a `POST_NOTIFICATIONS` all'avvio; se negato la VPN parte comunque e la Home lo spiega (ADR-033).
 - **Permesso Rete di GrapheneOS** (ADR-037): `checkSelfPermission(INTERNET)` non vede la revoca; la Home e il servizio usano anche un socket di prova (`NetworkAccess`, creato e chiuso senza connetterlo). Se il servizio viene avviato dal sistema (always-on) e rinuncia prima del motore, mostra una notifica d'errore.
 - **Always-on e blocco** (ADR-038): riletti dal servizio quando la Home torna in primo piano (`ACTION_REFRESH`) e prima di ogni stop; con always-on lo stop chiesto dall'app viene ignorato, perché il sistema non riavvierebbe la VPN.
-- **UID**: `getConnectionOwnerUid(proto, local, remote)` con local = IP/porta sorgente dell'app nel TUN e remote = destinazione originale. Cache per flusso. Per UDP lo si chiama sul primo pacchetto.
-- **Dominio**, in ordine di affidabilità:
-  1. SNI dal TLS ClientHello (TCP);
-  2. SNI dal QUIC Initial (UDP 443, v1 RFC 9000/9001 e v2 RFC 9369);
-  3. cache DNS IP→nome (l'ultima risposta che conteneva quell'IP, entro il TTL esteso);
+- **DNS fittizio e intercettazione (M1, ADR-039)**: `TunConfig` chiama `addDnsServer("10.111.222.2")` (solo IPv4, dentro il /30 del TUN) se l'impostazione "Intercetta DNS" è attiva (default; spenta = comportamento di M0). Il motore risponde su UDP/53 e TCP/53 di quell'IP con un relay; TCP/853 verso l'IP fittizio riceve un RST immediato, così il DoT opportunistico di `netd` (Private DNS "Automatico") ripiega subito su UDP/53. Le query al DNS fittizio non sono flussi: diventano eventi `dns` e righe di `dns_queries`. Le risposte alimentano la cache IP→nome (nome chiesto dall'app, scadenza max(TTL, 60 s) + 1 h, LRU 16 384 voci). Anche le risposte sui flussi UDP/53 di un'app verso altri server si osservano in modo passivo. Kotlin passa i DNS della rete sottostante (`LinkProperties.getDnsServers()`) con `UpdateConfig` a ogni cambio di rete, prima di `OnNetworkChanged`.
+- **Inoltro cifrato (M1, ADR-051)**: di default il relay inoltra le query in **DNS over TLS** (porta 853) verso un resolver configurabile: Quad9 (`dns.quad9.net`, default), Cloudflare (`one.one.one.one`) o personalizzato (nome TLS più IP); "DNS della rete (in chiaro)" resta una scelta esplicita. Certificato verificato sul nome del resolver con le radici di sistema di Android (non le CA aggiunte dall'utente), socket protetti come ogni altro, connessione chiusa dopo 30 s senza query. **Fallback** configurabile, default **nessun fallback in chiaro**: un errore DoT dà SERVFAIL alle app e un errore visibile nella Home ("Cambia resolver", "Usa il DNS della rete"); con il fallback acceso la Home dice che i nomi stanno uscendo in chiaro. Testo nella UI: le app chiedono i nomi a HopWatch dentro il telefono, in chiaro, ed è così che HopWatch li vede; HopWatch li inoltra cifrati al resolver: la rete e l'operatore vedono solo una connessione TLS verso il resolver, il resolver vede i nomi e l'IP pubblico del telefono.
+- **Private DNS e registrazione**: con "Automatico" e "Disattivato" le query arrivano in chiaro al motore (visibili) ed escono in DoT; con "Nome host", se Android lo applica alla rete VPN, le query sono cifrate prima del motore e HopWatch vede solo il nome del resolver (flussi TCP/853 con SNI). Rilevamento con `LinkProperties.isPrivateDnsActive()`/`getPrivateDnsServerName()` sulla rete VPN e su quella sottostante (stati `Off/Opportunistic`, `Strict(name)`, `StrictNotApplied`, `Unknown`). **Per la registrazione di riferimento (scheda 11) si usa "Automatico" o "Disattivato"**; il comportamento con le tre modalità si verifica sul Pixel (P12 di M1).
+- **UID (M1, ADR-041)**: il motore chiama `OwnerUID` (→ `getConnectionOwnerUid(proto, local, remote)`, con local = IP/porta sorgente dell'app nel TUN e remote = destinazione originale) **una volta per flusso**: per TCP in parallelo al dial, prima di completare l'handshake con l'app (il socket dell'app è ancora in `SYN_SENT`); per UDP prima del dial dell'associazione. Il risultato sta nel record del flusso e arriva in `flow_open`; anche i dial falliti hanno un UID. Kotlin mappa UID → package, label, profilo e versione (`QUERY_ALL_PACKAGES`, cache invalidata dagli eventi dei package). Le query DNS arrivano da `netd`: l'UID della query vale solo se è di un'app, altrimenti la query si attribuisce per correlazione al primo flusso verso un IP della risposta entro 30 s.
+- **Dominio**, in ordine di priorità (ADR-042):
+  1. SNI dal TLS ClientHello (TCP), letto senza bloccare: ogni pezzo si inoltra subito e una copia dei primi byte (al massimo 16 KiB, i ClientHello con chiavi post-quantum superano un segmento) va a un accumulatore; si estraggono anche il primo ALPN e la presenza di **ECH** (`0xfe0d`). Con ECH lo SNI esterno non diventa il nome: si usa la cache DNS e il flusso porta `ech: true`;
+  2. `Host` dell'HTTP in chiaro (porta 80);
+  3. cache DNS IP→nome;
   4. nessuno.
-- **HTTP in chiaro** (porta 80): estrarre `Host` e metodo + path (troncato a 128 caratteri). Utile e raro.
-- **Contesto** (Kotlin): `screenOn` e `appForeground` al momento dell'apertura.
+  Il nome arriva con un `flow_update` e non ritarda `flow_open`. **SNI dal QUIC Initial** (UDP 443, v1 RFC 9000/9001 e v2 RFC 9369) in **M2**: fino ad allora i flussi QUIC prendono il nome dalla cache DNS; la validazione di M1 misura la quota di flussi QUIC senza nome.
+- **HTTP in chiaro** (porta 80): solo l'intestazione `Host`, nei primi 4 KiB. **Niente metodo né path** (ADR-042: per privacy by default non si salvano).
+- **GeoIP (M1, ADR-043)**: paese e ASN dal motore all'apertura del flusso (DB-IP Lite, `flow_open.geo`), nessun lookup per indirizzi privati o speciali; i DB sono nell'APK di release (ADR-048).
+- **Contesto** (Kotlin, ADR-045): `screenOn` all'apertura (da `PowerManager.isInteractive` e `SCREEN_ON/OFF`); `appForeground` solo con "Accesso all'utilizzo" concesso dall'utente (spento di default), altrimenti `null`.
+- **Persistenza (M1, ADR-044)**: eventi `flow_*` e `dns` in Room (`DATA_MODEL.md`) con un writer a batch; retention 30 giorni di default.
 - **PCAP** (M8): writer nel motore con snaplen configurabile; file in storage privato e condivisione tramite SAF su azione dell'utente.
 
 ## Privacy
-- Niente payload salvati, tranne con il PCAP esplicito.
-- Il path HTTP è troncato e si può disattivare.
+- Niente payload salvati, tranne con il PCAP esplicito (M8).
+- HTTP in chiaro: solo `Host`, mai path o metodo.
+- Il DNS esce cifrato verso il resolver scelto (default Quad9, una terza parte dichiarata nelle Impostazioni e in Informazioni); mai un ripiego in chiaro silenzioso.
+- Log delle build di release a livello `warn`: nessun IP, porta o dominio (ADR-047).
 
 ## Limiti
-- DNS attribuito all'app per correlazione, non in modo diretto (le query arrivano da `netd`).
-- ECH e Private DNS in modalità "nome host" riducono i domini visibili (vedi `THREAT_MODEL.md`).
+- DNS attribuito all'app per correlazione, non in modo diretto (le query arrivano da `netd`); le query ripetute servite dalla cache di `netd` non arrivano al motore.
+- ECH e Private DNS in modalità "nome host" riducono i domini visibili (vedi `THREAT_MODEL.md`); le app con DoH o DoT propri mostrano solo la connessione al loro resolver.
+- QUIC senza nome finché manca la cache DNS, fino a M2.
+- Con il DoT senza fallback, i nomi della LAN (es. `router.lan`) e i portali captive non si risolvono: la UI suggerisce di passare temporaneamente a "DNS della rete"; su reti che bloccano la porta 853 il DNS non funziona finché l'utente non cambia scelta.
 
 ## Criteri di accettazione
 - [ ] Con la VPN attiva, navigazione e app di messaggistica funzionano senza differenze percepibili.
 - [ ] ≥ 99% dei flussi TCP/UDP ha un UID ≠ -1 (escluso il DNS).
 - [ ] ≥ 95% dei flussi TLS ha un dominio (SNI o DNS) in una sessione di navigazione tipica.
-- [ ] I flussi QUIC di Vanadium mostrano l'SNI.
+- [ ] Con Private DNS "Automatico" o "Disattivato" le query compaiono come eventi `dns` ed escono solo in DoT verso il resolver scelto; resolver irraggiungibile o certificato non valido → errore visibile, nessuna query in chiaro (fallback spento).
+- [ ] I flussi QUIC di Vanadium mostrano l'SNI (M2).
 - [ ] Il crash simulato del motore porta alla chiusura della VPN e a una notifica.

@@ -4,7 +4,9 @@ Il package Go `engine/mobile` (nome gomobile `mobile`; con `-javapkg dev.hopwatc
 
 > Il contratto va riportato anche nei doc comment, in inglese, di `engine/mobile`, così resta leggibile accanto al codice.
 
-Vincoli gomobile: tipi ammessi `string`, `[]byte`, `bool`, `int`, `int32`, `int64`, `float64`, `error`, struct esportate con campi di quei tipi e interfacce con metodi di quei tipi. **Niente slice di struct, niente map.** Per i dati strutturati si usano payload `[]byte` (JSON nella v1; protobuf se il profiling lo giustifica).
+Vincoli gomobile: tipi ammessi `string`, `[]byte`, `bool`, `int`, `int32`, `int64`, `float64`, `error`, struct esportate con campi di quei tipi e interfacce con metodi di quei tipi. **Niente slice di struct, niente map.** Per i dati strutturati si usano payload `[]byte` o stringhe JSON (ADR-010, confermata da ADR-040).
+
+**Livello corrente: `api.2`** (M1, dal passo P3 di `docs/plans/M1.md`; ADR-040). `api.1` era il livello di M0 (`v0.1.0`): le differenze sono in fondo, §"Da `api.1` ad `api.2`". Fino al merge di P3 il motore nel repository è ancora `api.1`.
 
 ## Interfacce implementate da Kotlin
 
@@ -15,125 +17,162 @@ type Controller interface {
     // called before connect(). Returns false if protection failed.
     Protect(fd int32) bool
     // OwnerUID resolves the app owning a connection (ConnectivityManager.
-    // getConnectionOwnerUid). proto: 6=TCP, 17=UDP. Returns -1 if unknown.
+    // getConnectionOwnerUid). proto: 6=TCP, 17=UDP. src is the app side of
+    // the connection as seen in the TUN, dst the original destination.
+    // Returns -1 if unknown. Since api.2 the engine calls it once per flow,
+    // never on the packet path (ADR-041).
     OwnerUID(proto int32, srcIP string, srcPort int32, dstIP string, dstPort int32) int32
 }
 
 // EventSink receives batched events. payload is a JSON array (see below).
+// Since api.2 OnEvents may block (backpressure): the engine calls it from a
+// single dedicated goroutine, never from the packet path (ADR-040).
 type EventSink interface {
     OnEvents(payload []byte)
 }
 ```
 
-## Funzioni esportate
+## Funzioni esportate in `api.2`
 
 ```go
 func Start(tunFd int32, configJSON string, c Controller, s EventSink) error
 func Stop() error
 func IsRunning() bool
-func UpdateConfig(configJSON string) error      // DNS upstream, probe policy, log level
-func SetUpstreamWireGuard(wgConfig string) error // "" = diretto
 func OnNetworkChanged() error
-func LoadGeoDB(kind string, path string) error   // kind: country|city|asn|ixp
-func Lookup(ip string) string                     // JSON GeoInfo (per la UI)
-func Trace(dstIP string, optsJSON string) (int64, error) // asincrono: ritorna traceId; risultati come eventi
-func CancelTrace(traceID int64)
-func StartPcap(path string, snaplen int32) error
-func StopPcap() error
-func Stats() string                               // JSON: flussi attivi, pps, bps, errori
-func Version() string
+func UpdateConfig(configJSON string) error              // dnsServers, dnsUpstream, dotServer, dnsFallback, flowUpdateIntervalMs
+func LoadGeoDB(kind string, path string) (string, error) // kind "country"|"asn"; ritorna i metadati JSON
+func LookupGeo(ipsJSON string) string                    // array JSON di IP (max 4096) -> array JSON di geo
+func Stats() string                                       // JSON, vedi sotto
+func Version() string                                     // "engine/0.2.0+api.2"
 ```
 
-## Stato di implementazione per livello API
+Previste nelle milestone successive (aggiunte compatibili, salvo diversa ADR): `LoadGeoDB` con `kind` `city` (M2) e `ixp` (M3); `Trace(dstIP string, optsJSON string) (int64, error)` e `CancelTrace(traceID int64)` con gli eventi `trace_*` (M3); evento `stun` (M4); `SetUpstreamWireGuard(wgConfig string) error` (M5); `StartPcap(path string, snaplen int32) error` e `StopPcap() error` (M8).
 
-| Livello | Milestone | Funzioni ed eventi |
-|---|---|---|
-| `api.1` | M0 | `Controller` (completo; `OwnerUID` implementato da Kotlin ma non ancora chiamato), `EventSink`, `Start`, `Stop`, `IsRunning`, `OnNetworkChanged`, `Stats`, `Version`; evento `engine_error` |
-| aggiunte compatibili | M1+ | `UpdateConfig`, `LoadGeoDB`, `Lookup` e gli eventi `flow_*`, `dns` (M1); `stun` (M4); `Trace`, `CancelTrace`, `trace_*` (M3); `SetUpstreamWireGuard` (M5); `StartPcap`, `StopPcap` (M8) |
+## Semantica
 
-Aggiungere funzioni o campi è compatibile e non incrementa `N`; rinominare, rimuovere o cambiare il significato sì.
-
-## Semantica (da `api.1`)
+### Ciclo di vita (invariato da `api.1`)
 - **Proprietà del fd**: `Start` diventa proprietario di `tunFd` (Kotlin usa `ParcelFileDescriptor.detachFd()`) e lo chiude **sempre**, anche quando ritorna errore. Kotlin non lo chiude mai.
 - **Modalità del fd**: il fd può essere bloccante o non bloccante. Il motore lo mette in `O_NONBLOCK` da solo (`fdbased.New` di gVisor) e lo legge con `ppoll` più un eventfd di stop, quindi Kotlin **non** chiama `Builder.setBlocking` (verificato in P5, `docs/plans/M0.md` §5).
 - `Start` non blocca: prepara lo stack, avvia le goroutine e ritorna. Errore se il motore è già attivo o la config non è valida.
 - `Stop` è idempotente e blocca finché tutte le goroutine sono terminate (massimo 3 s); chiude i socket upstream e il fd. Non va chiamato dal thread di una callback.
 - `Protect` viene chiamato prima di `connect()` su thread Go; se ritorna `false` la connessione viene abortita (RST all'app) e conta in `protectErrors`.
-- `OnEvents` va gestito senza lavoro pesante sul thread chiamante (accodare e basta).
-- `OnNetworkChanged` chiude tutte le connessioni upstream (RST verso le app TCP, chiusura delle associazioni UDP).
-- Kotlin chiama `Start`, `Stop` e `Stats` da `Dispatchers.IO`, mai dal main thread.
-- A motore fermo: `Stop` ritorna `nil`, `IsRunning` `false`, `OnNetworkChanged` è un no-op che ritorna `nil`, `Stats` restituisce lo schema completo con tutti i contatori a zero.
+- `OnNetworkChanged` chiude tutte le connessioni upstream (RST verso le app TCP, chiusura delle associazioni UDP, chiusura delle connessioni DoT); i flussi chiusi così hanno `reason: "network_change"`.
+- Kotlin chiama `Start`, `Stop`, `Stats`, `UpdateConfig`, `LoadGeoDB` e `LookupGeo` da `Dispatchers.IO`, mai dal main thread.
+- A motore fermo: `Stop` ritorna `nil`, `IsRunning` `false`, `OnNetworkChanged` e `UpdateConfig` sono no-op che ritornano `nil`, `Stats` restituisce lo schema completo con tutti i contatori a zero (`geo` riflette comunque i DB caricati).
 - `Start` ritorna errore anche con `tunFd < 0` (nulla da chiudere) e con `Controller` o `EventSink` nil (con `tunFd` valido lo chiude comunque). Lato Java ogni `error` diventa un'eccezione (`throws Exception`).
-- **Errore del TUN** (lettura fallita, oppure 3 scritture consecutive fallite con errori non transitori): il motore emette subito `engine_error` con `fatal: true` e si ferma da solo, chiudendo anche il fd. `IsRunning` diventa `false` e `Stats` torna a zero. Kotlin ferma la VPN e chiama comunque `Stop` (idempotente), da `Dispatchers.IO` e mai dentro `OnEvents`. Un nuovo `Start` dopo un arresto fatale è ammesso.
+- **Errore del TUN** (lettura fallita, oppure 3 scritture consecutive fallite con errori non transitori): il motore emette subito `engine_error` con `fatal: true` e si ferma da solo, chiudendo anche il fd. `IsRunning` diventa `false` e `Stats` torna a zero. Kotlin ferma la VPN e chiama comunque `Stop` (idempotente), da `Dispatchers.IO` e mai dentro `OnEvents`. Un nuovo `Start` dopo un arresto fatale è ammesso. La causa della chiusura del TUN si registra a `info` anche durante uno stop (ADR-047).
 - `Protect` rifiutato: ogni socket conta in `protectErrors`, ma si emette un solo `engine_error{code:"protect", fatal:false}` per esecuzione.
-- Da P5 di M0 `Start` avvia davvero il forwarding (TCP dial-first, UDP per 5-tupla, ICMP non inoltrato, multicast e broadcast scartati; ADR-012, ADR-019, ADR-027).
+- Forwarding: TCP dial-first, UDP per 5-tupla, ICMP non inoltrato, multicast e broadcast scartati (ADR-012, ADR-019, ADR-027). Tutti i socket in uscita, DNS e DoT compresi, passano da `internal/upstream` (ADR-028, guardia ADR-047).
 
-## `Stats()` (da `api.1`)
+### Novità di `api.2`
+- **`OwnerUID`** (ADR-041): TCP, in una goroutine avviata insieme al dial upstream e attesa prima di `CreateEndpoint` o del RST (il socket dell'app esiste ancora, in `SYN_SENT`); UDP, nella goroutine dell'associazione prima del dial. Un risultato per flusso, salvato nel record e riportato in `flow_open`; anche i dial falliti hanno un UID. Chiamato anche sul 5-tupla delle query al DNS fittizio (`dns.uid`). `-1` conta in `uidUnknown`.
+- **`OnEvents`**: un solo chiamante, al massimo 1000 eventi per payload (≈ 250 KB). Kotlin può bloccare se è indietro: il motore continua a inoltrare e accoda (limiti in §"Eventi"). Durante `Stop` il motore emette `flow_close` (`reason: "stop"`) per i flussi attivi e consegna l'ultimo payload prima di ritornare: **Kotlin non deve tenere bloccato il consumo mentre chiama `Stop`** (in `EngineClient` il consumatore non prende il mutex di `start`/`stop`).
+- **`UpdateConfig`**: accetta solo `dnsServers`, `dnsUpstream`, `dotServer`, `dnsFallback` e `flowUpdateIntervalMs` (le altre chiavi sono ignorate, una chiave assente lascia il valore corrente); stesse regole di validazione di `Start`; valore non valido → errore e config invariata. Un cambio di `dnsUpstream` o `dotServer` chiude le connessioni DoT aperte. Kotlin lo chiama a ogni cambio della rete sottostante (nuovi `dnsServers`) **prima** di `OnNetworkChanged`, e a ogni cambio delle impostazioni DNS.
+- **`LoadGeoDB`** (ADR-043): registro di **processo**, indipendente da `Start`/`Stop` (i DB restano caricati tra una sessione VPN e l'altra). `path` è un `.mmdb` non compresso; il file viene mappato in memoria e **non** va cancellato né riscritto finché è caricato: Kotlin scrive una versione nuova con un nome nuovo, chiama `LoadGeoDB`, poi cancella la vecchia. `path` vuoto scarica il DB. Verifica `database_type` (contiene `Country` o `ASN`, coerente con `kind`) e ritorna `{"kind":"country","type":"DBIP-Country-Lite","buildEpoch":1764547200,"ipVersion":6}`. Sostituzione atomica: i lookup in corso finiscono sul lettore vecchio.
+- **`LookupGeo`**: per lo snapshot, quando un flusso non ha geo (DB caricato dopo); non serve per i flussi normali. Input: array JSON di stringhe IP, al massimo 4096. Output: `[{"ip":"203.0.113.53","cc":"US","asn":64500,"org":"Example Org"}]`, campi assenti se sconosciuti; IP privati o speciali senza lookup; input malformato → `[]`.
+- **DNS fittizio** (ADR-039): con `fakeDns` impostato, UDP/53 e TCP/53 verso quell'IP vanno al relay interno; TCP/853 verso `fakeDns` → RST immediato (il DoT opportunistico di `netd` ripiega su UDP/53); ogni altra porta verso `fakeDns` → RST (TCP) o scarto (UDP). Le query al DNS fittizio non sono flussi (niente `flow_*`): producono eventi `dns`. Il motore non fa mai un dial verso `fakeDns`.
+- **Inoltro del DNS** (ADR-039, ADR-051): con `dnsUpstream: "network"` le query vanno invariate ai `dnsServers` (UDP, timeout 2 s per server, poi il successivo; TCP per le query arrivate su TCP); con `dnsUpstream: "dot"` vanno in **DNS over TLS** (porta 853) agli indirizzi di `dotServer`, con il certificato verificato su `dotServer.name` e sulle radici di sistema di Android (`/apex/com.android.conscrypt/cacerts` e `/system/etc/security/cacerts`; non le CA aggiunte dall'utente). Una connessione DoT riusata con più query in volo (ID rimappati), chiusa dopo 30 s senza query; timeout 5 s per connessione e handshake, 3 s per query, poi l'indirizzo successivo. Padding EDNS(0) a 128 byte solo per le query che hanno già un record OPT. Se tutti gli indirizzi falliscono: con `dnsFallback: "none"` SERVFAIL costruito dal motore con lo stesso ID (mai un inoltro in chiaro); con `"network"` il relay in chiaro verso i `dnsServers`. Nessun server utilizzabile → SERVFAIL. Le connessioni DoT del motore non sono flussi.
+- **Osservazione passiva** (ADR-039 punto 4): le risposte sui flussi UDP/53 di un'app verso altri server alimentano la cache IP→nome e producono eventi `dns` con `via: "passive"` e `flowId`.
+- **Cache IP→nome** (ADR-039 punto 5): per ogni IP il nome chiesto dall'app (non il CNAME finale), scadenza max(TTL, 60 s) + 1 h, LRU a 16 384 voci. Fornisce `domain` (`domainSrc: "dns"`) a `flow_open` e il ripiego con ECH.
+- **Nome del flusso** (ADR-042): SNI e primo ALPN dal ClientHello TLS letti senza bloccare (accumulatore fino a 16 KiB), presenza di ECH; sulla porta 80 solo l'intestazione `Host` (niente metodo né path). Il nome arriva con un `flow_update`, non ritarda `flow_open`. Con ECH lo SNI esterno non diventa il nome. SNI del QUIC in M2.
+- **Geo** (ADR-043): `flow_open.geo` con paese e ASN se i DB sono caricati; nessun lookup per indirizzi privati o speciali (RFC 1918, CGNAT, link-local, ULA, loopback, multicast, documentazione).
+- Il motore **non** conosce package, label, profilo, schermo o app in primo piano: li aggiunge Kotlin. Nessun IP, porta, dominio o nome di app (né il nome o l'IP del resolver DoT) nei `msg` di `engine_error` né nei log a `warn` e superiori.
+
+## Config (`configJSON`) in `api.2`
+
+| Chiave | Default | Valori ammessi | In `UpdateConfig` |
+|---|---|---|---|
+| `mtu` | 1500 | intero in [1280, 9000] | no |
+| `logLevel` | `warn` | `debug`, `info`, `warn`, `error` (maiuscole/minuscole indifferenti); Kotlin manda `warn` nelle build non `debuggable`, `info` in quelle di debug (ADR-047) | no |
+| `batchIntervalMs` | 500 | intero in [50, 10000] | no |
+| `fakeDns` | `""` (intercettazione spenta) | letterale IPv4; Kotlin manda `10.111.222.2` solo se ha chiamato `addDnsServer` con lo stesso indirizzo | no |
+| `dnsServers` | `[]` | fino a 8 letterali IP (IPv6 con `%zona` facoltativa), porta 53 implicita; usati con `dnsUpstream: "network"` e per il fallback | sì |
+| `dnsUpstream` | `network` | `network` (in chiaro ai `dnsServers`) o `dot` (ADR-051); Kotlin manda `dot` di default | sì |
+| `dotServer` | `null` | `{"name": hostname valido di 1–253 caratteri, "addrs": 1–4 letterali IP}`, porta 853 implicita; obbligatorio con `dnsUpstream: "dot"` | sì |
+| `dnsFallback` | `none` | `none` (errore DoT → SERVFAIL) o `network` (la query fallita in DoT va in chiaro ai `dnsServers`) | sì |
+| `flowUpdateIntervalMs` | 5000 | intero in [1000, 60000] | sì |
+
+Stringa vuota, `{}` e `null` equivalgono alla configurazione di default; una chiave assente o `null` prende il default. Le chiavi sconosciute vengono ignorate. Un valore fuori intervallo, di tipo sbagliato o un JSON malformato fanno fallire `Start` (o `UpdateConfig`). Dimensione massima di `configJSON`: 64 KiB. I messaggi d'errore non riportano i valori ricevuti.
+
+```json
+{ "mtu": 1500, "logLevel": "warn", "batchIntervalMs": 500,
+  "fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1", "fe80::1%wlan0"],
+  "dnsUpstream": "dot", "dnsFallback": "none",
+  "dotServer": {"name": "dns.quad9.net", "addrs": ["9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"]},
+  "flowUpdateIntervalMs": 5000 }
+```
+
+Preset di Kotlin per `dotServer` (ADR-051, verificati il 2026-11-29): Quad9 `dns.quad9.net` (9.9.9.9, 149.112.112.112, 2620:fe::fe, 2620:fe::9, default) e Cloudflare `one.one.one.one` (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001). Chiavi previste più avanti: `probes` (M2/M3), WireGuard con la sua funzione (M5).
+
+## `Stats()` in `api.2`
 
 ```json
 { "uptimeMs": 120000, "tcpActive": 12, "udpActive": 3, "tcpOpened": 456, "udpOpened": 78,
   "bytesUp": 1048576, "bytesDown": 8388608, "dialErrors": 4, "protectErrors": 0,
-  "udpDropped": 0, "nonUnicastDropped": 2 }
+  "udpDropped": 0, "nonUnicastDropped": 2,
+  "dialErrorsV4": 0, "dialErrorsV6": 4,
+  "dialErrorsBy": {"refused": 0, "timeout": 0, "unreachable": 4, "permission": 0, "other": 0},
+  "networkChanges": 1, "goroutines": 57, "goHeapBytes": 7340032,
+  "flowsOpened": 534, "uidUnknown": 2, "eventsDropped": 0,
+  "dnsQueries": 310, "dnsFailures": 1, "dnsCacheEntries": 288,
+  "dotState": "ok", "dotQueries": 305, "dotFailures": 0, "dotHandshakes": 4, "dnsFallbacks": 0,
+  "geo": {"country": true, "asn": true} }
 ```
-Significato dei campi:
-- `tcpActive`/`udpActive` sono i flussi aperti in questo momento; `tcpOpened`/`udpOpened` quelli aperti dall'avvio, cioè quelli con l'upstream connesso (un dial fallito non conta).
+Significato dei campi (solo aggiunte rispetto ad `api.1`; nessun campo rimosso):
+- `tcpActive`/`udpActive` sono i flussi aperti in questo momento; `tcpOpened`/`udpOpened` quelli aperti dall'avvio con l'upstream connesso (un dial fallito non conta; le query al DNS fittizio non contano).
 - `bytesUp`/`bytesDown` contano i byte di payload app → upstream e upstream → app, senza gli header.
 - `dialErrors` conta i dial upstream falliti per un motivo diverso dalla protezione; `protectErrors` i socket che la piattaforma non ha protetto (nessun `connect()` eseguito).
-- `udpDropped` conta i pacchetti delle nuove associazioni UDP rifiutate perché si è raggiunto il limite di 4096.
-- `nonUnicastDropped` conta i pacchetti verso multicast, broadcast o indirizzi non specificati.
+- `udpDropped`: pacchetti delle nuove associazioni UDP rifiutate perché si è raggiunto il limite di 4096. `nonUnicastDropped`: pacchetti verso multicast, broadcast o indirizzi non specificati.
+- `dialErrorsV4`/`dialErrorsV6`: dial falliti per famiglia. `dialErrorsBy`: `refused` (`ECONNREFUSED`), `timeout` (`ETIMEDOUT` o scadenza del dial), `unreachable` (`ENETUNREACH`, `EHOSTUNREACH`), `permission` (`EPERM`, `EACCES`: permesso Rete di GrapheneOS o `ACCESS_LOCAL_NETWORK`), `other`.
+- `networkChanges`: chiamate a `OnNetworkChanged` effettive. `goroutines`; `goHeapBytes` da `runtime/metrics` (non `ReadMemStats`, che ferma il mondo).
+- `flowsOpened`: flussi con `flow_open` (anche i dial falliti); `uidUnknown`: flussi con UID -1; `eventsDropped`: eventi scartati perché la coda era piena (deve restare 0).
+- `dnsQueries`: query ricevute dal DNS fittizio; `dnsFailures`: query a cui il motore ha risposto SERVFAIL da solo; `dnsCacheEntries`: voci della cache IP→nome.
+- `dotState`: `off` (`dnsUpstream: "network"`), `idle` (nessuna connessione aperta, nessun errore recente), `ok`, `failing` (ultima query o handshake fallito); `dotQueries`: query inoltrate in DoT; `dotFailures`: query DoT fallite su tutti gli indirizzi; `dotHandshakes`: handshake TLS completati; `dnsFallbacks`: query passate in chiaro per il fallback.
+- `geo`: quali DB sono caricati nel registro di processo.
 
-Le milestone successive aggiungono campi (ad esempio pps/bps), senza rimuovere quelli esistenti.
-
-## Config (`configJSON`)
-
-In `api.1` (M0) si usano solo `mtu`, `logLevel` e `batchIntervalMs`; le chiavi sconosciute vengono ignorate. In M0 non c'è DNS fittizio (ADR-013).
-
-| Chiave | Default | Valori ammessi in `api.1` |
-|---|---|---|
-| `mtu` | 1500 | intero in [1280, 9000] |
-| `logLevel` | `warn` | `debug`, `info`, `warn`, `error` (maiuscole/minuscole indifferenti) |
-| `batchIntervalMs` | 500 | intero in [50, 10000] |
-
-Stringa vuota, `{}` e `null` equivalgono alla configurazione di default; una chiave assente o `null` prende il default. Un valore fuori intervallo, di tipo sbagliato o un JSON malformato fanno fallire `Start`. Dimensione massima di `configJSON`: 64 KiB. I messaggi d'errore non riportano i valori ricevuti.
-
-```json
-{
-  "dnsUpstream": "system|1.1.1.1|9.9.9.9|doh:https://dns.quad9.net/dns-query",
-  "fakeDns": "10.111.222.2",
-  "mtu": 1500,
-  "probes": { "passiveRtt": true, "activeRtt": false, "traceroute": "off|manual|auto", "allowDirectWithUpstream": false },
-  "flowUpdateIntervalMs": 5000,
-  "batchIntervalMs": 500,
-  "logLevel": "warn"
-}
-```
+Arrivo dei campi durante M1: `dialErrorsV4`…`goHeapBytes` in P2 (aggiunta compatibile ad `api.1`); `flowsOpened`, `uidUnknown`, `eventsDropped` in P3; `dns*` in P5a/P5b; `dot*` e `dnsFallbacks` in P5c; `geo` in P6.
 
 ## Eventi (`OnEvents` payload)
 
-Array JSON di oggetti con un campo `t` (tipo). Tutti i timestamp sono in **ms epoch UTC**.
+Array JSON di oggetti con un campo `t` (tipo). Tutti i timestamp sono in **ms epoch UTC**; durate e timeout nel motore usano il clock monotono.
 
 ```json
 [
- {"t":"flow_open","id":1842,"ts":1764150000123,"uid":10234,"proto":6,
-  "src":"10.111.222.1:48211","dst":"203.0.113.53:443",
-  "domain":"g.whatsapp.net","domainSrc":"sni","alpn":"h2",
-  "geo":{"cc":"IT","city":"Milan","lat":45.46,"lon":9.19,"acc":"city","asn":32934,"org":"Facebook, Inc.","ixp":null},
-  "rttMs":7.4,"upstream":"direct"},
- {"t":"flow_update","id":1842,"ts":1764150005123,"up":5120,"down":20480,"pu":12,"pd":20},
- {"t":"flow_close","id":1842,"ts":1764150030000,"up":6144,"down":40960,"pu":15,"pd":44,"reason":"fin"},
- {"t":"dns","ts":1764150000001,"qname":"g.whatsapp.net","qtype":"A","answers":["203.0.113.53"],"rcode":0,"ttl":60},
- {"t":"stun","ts":1764150100000,"flowId":1900,"kind":"binding_request"},
- {"t":"trace_hop","traceId":7,"ttl":3,"ip":"198.51.100.1","rttMs":[5.1,5.3,5.0],"geo":{...},"rdns":"hop3.example.net"},
- {"t":"trace_done","traceId":7,"dst":"203.0.113.53","reached":true,"hops":11},
+ {"t":"flow_open","id":1842,"ts":1764150000123,"proto":6,
+  "src":"10.111.222.1:48211","dst":"203.0.113.53:443","uid":10234,
+  "domain":"example.org","domainSrc":"dns",
+  "geo":{"cc":"US","asn":64500,"org":"Example Org","acc":"country"}},
+ {"t":"flow_update","id":1842,"ts":1764150001200,"up":517,"down":0,
+  "domain":"www.example.org","domainSrc":"sni","alpn":"h2","ech":false},
+ {"t":"flow_update","id":1842,"ts":1764150006200,"up":5120,"down":20480},
+ {"t":"flow_close","id":1842,"ts":1764150030000,"up":6144,"down":40960,"reason":"fin"},
+ {"t":"flow_open","id":1843,"ts":1764150031000,"proto":6,"src":"[fd00:6877::1]:40122","dst":"[2001:db8::1]:443","uid":10234,"domainSrc":"none"},
+ {"t":"flow_close","id":1843,"ts":1764150031001,"up":0,"down":0,"reason":"dial_failed","err":"unreachable"},
+ {"t":"dns","ts":1764150000001,"qname":"example.org","qtype":"A","rcode":0,
+  "answers":["203.0.113.53"],"ttl":60,"uid":-1,"via":"fake","upstream":"dot","ms":12},
+ {"t":"dns_upstream","ts":1764150000500,"state":"failing","err":"tls_verify"},
+ {"t":"events_dropped","ts":1764150040000,"n":42},
  {"t":"engine_error","ts":1764150200000,"code":"tun_read","fatal":true,"msg":"..."}
 ]
 ```
 
-- `engine_error.code`: `tun_read` | `tun_write` | `panic` | `protect` | `stack`. Con `fatal: true` Kotlin ferma la VPN e notifica l'utente; con `false` il motore continua (ad esempio il panic di un singolo flusso). `msg` non contiene IP, domini o nomi di app.
+- **`flow_open`**: all'aggancio dell'upstream (o insieme al `flow_close` per i dial falliti). `id` è un `uint32` unico per esecuzione di `Start` (Kotlin lo combina con la sessione). `src` è il lato dell'app nel TUN, `dst` la destinazione originale. `domain` e `geo` assenti se sconosciuti.
+- **`flow_update`**: solo per i flussi con byte nuovi o metadati nuovi, al massimo ogni `flowUpdateIntervalMs`; un **unico timer** per tutti i flussi, attivo solo finché c'è almeno un flusso "sporco" (a riposo nessuna sveglia). Nella coda gli update dello stesso `id` si fondono.
+- **Contatori assoluti** in `flow_update` e `flow_close` (`up`, `down`, non delta): un update perso o fuso non perde byte. Niente contatori di pacchetti: il forwarder lavora sugli stream.
+- `domainSrc`: `sni` | `http` | `dns` | `none` (`quic` in M2). Priorità `sni` > `http` > `dns`. Con ECH (`ech: true`) lo SNI esterno non diventa il nome: si usa la cache DNS.
+- `reason`: `fin` | `rst` | `idle` | `network_change` | `stop` | `error` | `dial_failed` (con `err` = una classe di `dialErrorsBy` o `protect`). Kotlin aggiunge `lost` per i flussi rimasti aperti di una sessione finita male.
+- `geo.acc`: `country` | `none` in M1 (`city` da M2, usata dalla mappa).
+- **`dns`**: una per risposta (fittizia o passiva), al massimo 16 elementi in `answers`. `via`: `fake` (query al DNS fittizio, di solito da `netd`) o `passive` (risposta osservata su un flusso UDP/53 di un'app verso un altro server; c'è anche `flowId`). `upstream` (solo con `via: "fake"`): `dot`, `network` (modo in chiaro) o `fallback` (in chiaro dopo un errore DoT); `rcode` 2 senza `upstream` = SERVFAIL costruito dal motore. `uid` è il risultato di `OwnerUID` sul 5-tupla della query: affidabile solo se è un UID di app (≥ 10000, ADR-039 punto 6). `ms`: latenza della risposta.
+- **`dns_upstream`**: emesso solo quando `dotState` cambia, mai per singola query. `state`: come `dotState`; `err` (con `failing`): `tls_verify` (certificato non valido o nome diverso), `tls_handshake`, `timeout`, `refused`, `unreachable`, `permission`, `protect`, `other`. Nessun IP né nome.
+- **`events_dropped`**: la coda nel motore tiene al massimo 8192 eventi in attesa (update fusi per `id`); oltre, gli eventi nuovi si scartano, si contano in `eventsDropped` e il payload successivo contiene `events_dropped` con il numero. L'emissione non blocca mai il percorso dei pacchetti.
+- **`engine_error.code`**: `tun_read` | `tun_write` | `panic` | `protect` | `stack`. Con `fatal: true` Kotlin ferma la VPN e notifica l'utente; con `false` il motore continua (ad esempio il panic di un singolo flusso). `msg` non contiene IP, domini o nomi di app.
+- Tipi sconosciuti si ignorano in Kotlin; elementi malformati si scartano.
 
-- `domainSrc`: `dns` (dalla cache) | `sni` | `quic` | `none`.
-- `geo.acc`: `city` | `country` | `none` (precisione del dato, usata dalla mappa).
-- Il motore **non** conosce package, label, profilo, schermo o app in primo piano: li aggiunge Kotlin.
+Eventi previsti più avanti: `stun` (M4, `{"t":"stun","ts":…,"flowId":…,"kind":"binding_request"}`), `trace_hop` e `trace_done` (M3), campi `rttMs` e `upstream` in `flow_open` (M2, M5).
+
+## Da `api.1` ad `api.2`
+
+`api.1` (M0) aveva `Start`, `Stop`, `IsRunning`, `OnNetworkChanged`, `Stats`, `Version`, il solo evento `engine_error`, le chiavi di config `mtu`, `logLevel`, `batchIntervalMs` e `OwnerUID` implementato da Kotlin ma mai chiamato. **Perché un nuovo livello e non un'aggiunta compatibile** (ADR-040): (1) con la chiave `fakeDns` Kotlin chiama `addDnsServer("10.111.222.2")`; un motore `api.1` ignorerebbe la chiave (le chiavi sconosciute si ignorano) e tutte le query verso l'IP fittizio andrebbero perse, cioè DNS rotto per tutto il profilo; (2) `OwnerUID` passa da "mai chiamato" a "chiamato per ogni flusso"; (3) `OnEvents` può bloccare. Inoltre `LoadGeoDB` ritorna ora anche i metadati e `Lookup(ip)` previsto in M0 diventa `LookupGeo(ipsJSON)` a lotti.
 
 ## Versionamento
-`Version()` restituisce `engine/x.y.z+api.N`. Kotlin verifica `api.N` all'avvio. Ogni modifica incompatibile di eventi o funzioni incrementa `N` e aggiorna questo file nello stesso commit.
+`Version()` restituisce `engine/x.y.z+api.N`. Kotlin verifica `api.N` all'avvio, **prima** di aprire il TUN (ADR-035), con un'uguaglianza esatta (`EngineVersion.SUPPORTED_API_LEVEL`, 2 da P3): app e motore escono dalla stessa build, quindi un disallineamento è sempre un errore di build e la VPN non parte. Aggiungere funzioni, chiavi o campi senza cambiare il significato di quelli esistenti non incrementa `N`; rinominare, rimuovere o cambiare il significato sì. Ogni modifica di questo contratto aggiorna questo file nello stesso commit.

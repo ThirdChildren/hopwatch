@@ -1,6 +1,6 @@
 # Fonti dati e licenze
 
-Tutti i dataset sono **locali**. Il download avviene solo con `make geodata` (sviluppo) o su azione esplicita dell'utente nell'app (aggiornamento). Ogni attribuzione compare nella schermata "Informazioni" e, dove serve, sulla mappa.
+Tutti i dataset sono **locali**. Il download avviene solo con `make geodata` (sviluppo e, da M1, CI: ADR-048); l'app non scarica dataset (l'import da file su azione dell'utente arriva in M2). Ogni attribuzione compare nella schermata "Informazioni" e, dove serve, sulla mappa.
 
 | Dataset | Uso | Licenza | Attribuzione | Aggiornamento | Nell'APK? |
 |---|---|---|---|---|---|
@@ -38,10 +38,17 @@ Tutti i dataset sono **locali**. Il download avviene solo con `make geodata` (sv
   I nomi negli asset sono stabili (senza mese): il rilascio si legge dai metadati MMDB (`build_epoch`).
 - **Cache per checksum**: `data/cache/sha256/<sha256>/<name>`. Un file in cache si usa solo se il suo SHA-256 coincide con il lock (`sha256sum -c`), altrimenti si riscarica. Un download che non corrisponde al lock viene scartato e non entra in cache.
 - **Tutto o niente**: se un file non si scarica, non corrisponde o non si decomprime, lo script esce con codice ≠ 0 e lascia gli asset come sono. La cartella `assets/geo/` è generata: viene ricostruita a parte e sostituita per intero.
-- **Mesi passati di DB-IP** (verificato il 2026-11-27): sono scaricabili solo il mese corrente e il precedente (`2026-11` e `2026-10` rispondono 200; `2026-09` e i mesi precedenti 404). Un lock più vecchio di un mese non funziona più su un clone pulito: lo script lo segnala con il 404 e suggerisce `make geodata-update MONTH=YYYY-MM`. Chi ha già la cache continua a lavorare. La CI non scarica i dataset e l'APK non li richiede.
+- **Mesi passati di DB-IP** (verificato il 2026-11-27): sono scaricabili solo il mese corrente e il precedente (`2026-11` e `2026-10` rispondono 200; `2026-09` e i mesi precedenti 404). Un lock più vecchio di un mese non funziona più su un clone pulito: lo script lo segnala con il 404 e suggerisce `make geodata-update MONTH=YYYY-MM`. Chi ha già la cache continua a lavorare. In M0 la CI non scarica i dataset e l'APK non li richiede; da P11 di M1 la CI li scarica e li cerca anche nel mirror (sezione successiva, ADR-048).
 - **Checksum di DB-IP** (verificato il 2026-11-27): MD5 e SHA1 pubblicati sulla pagina di download si riferiscono al file `.mmdb` **decompresso**, non al `.gz`. Esempio, country 2026-11: SHA1 del `.mmdb` `09eea8433fe3eed71984fd6aac9d8ab3d9ca51f0` (come sulla pagina), SHA1 del `.gz` `bc35bee16095041f66f10e62f05a024ef40f9211`. `make geodata-update` stampa quindi lo SHA1 del `.mmdb` decompresso, da confrontare con la pagina, poi lo SHA1 e lo SHA-256 del `.gz` (quest'ultimo va nel lock). Cerca anche lo SHA1 nella pagina di DB-IP come controllo in più ("found on …" oppure "NOT found on …"). Riscrive solo le righe DB-IP, solo dopo un `y` esplicito; senza terminale non riscrive nulla. I file scaricati entrano in cache, così il `make geodata` successivo non li riscarica. La pagina sta sullo stesso dominio dei file: il confronto protegge da download corrotti o sbagliati, non da una compromissione di DB-IP.
 - **Accettazione della licenza**: la pagina di DB-IP chiede di accettare i termini ("I agree with the licensing terms") prima del download. Lo script usa l'URL diretto: chi esegue `make geodata` accetta la licenza CC BY 4.0 di DB-IP.
-- **Peso nell'APK** (misurato il 2026-11-27): gli asset vengono compressi nell'APK (deflate; country 4,3 MB, ASN 5,3 MB, GeoJSON 1,0–1,2 MB). `app-debug.apk` passa da 53.315.040 a 64.132.275 byte (+10,8 MB), `app-release-unsigned.apk` da 45.475.065 a 56.001.320 byte (+10,5 MB). Un asset compresso non si può mappare in memoria: in M1 il lettore MMDB dovrà copiarlo in `filesDir` al primo avvio oppure si dichiara `noCompress` per `mmdb` (APK più grande di circa 8,5 MB). Scelta da fare in M1.
+- **Peso nell'APK** (misurato il 2026-11-27): gli asset vengono compressi nell'APK (deflate; country 4,3 MB, ASN 5,3 MB, GeoJSON 1,0–1,2 MB). `app-debug.apk` passa da 53.315.040 a 64.132.275 byte (+10,8 MB), `app-release-unsigned.apk` da 45.475.065 a 56.001.320 byte (+10,5 MB). Un asset compresso non si può mappare in memoria: in M1 l'app copia gli `.mmdb` in `noBackupFilesDir/geo/` al primo avvio e il motore li mappa da lì (ADR-043; niente `noCompress`, l'APK non cresce).
+
+## Dataset nella release e mirror (M1, ADR-048; implementazione in P11)
+
+- `make ci` esegue `make geodata`: l'APK di release della CI contiene country e ASN (+10,5 MB). In CI `data/cache/` si conserva con `actions/cache` (chiave = hash del lock).
+- **Mirror**: dopo la verifica, su ogni push su `main`, il job `geodata-mirror` di `ci.yml` pubblica i file del lock, byte per byte come scaricati (i `.gz` di DB-IP e il GeoJSON di Natural Earth), come asset della release **`geodata-AAAA-MM`** del repository (`AAAA-MM` = mese DB-IP del lock), con `SHA256SUMS` e `ATTRIBUTION.txt`; la stessa attribuzione è nel testo della release: "IP Geolocation by DB-IP" (https://db-ip.com), licenza CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), file non modificati e forniti senza garanzie; Natural Earth, pubblico dominio. La ridistribuzione è ammessa da CC BY 4.0 con l'attribuzione. Il job aggiunge soltanto: non sovrascrive asset esistenti e non cancella release.
+- **Ordine delle sorgenti** (`make geodata` e CI): cache per SHA-256 → asset della release `geodata-AAAA-MM` → URL originale del lock. Lo SHA-256 del lock si verifica per ogni sorgente: un file del mirror che non coincide si scarta e si passa alla sorgente successiva. Così un tag vecchio resta ricompilabile anche quando DB-IP non ha più il suo mese, finché esiste la release del mese (le release `geodata-*` non si cancellano).
+- **Controllo mensile** (ADR-050): `geodata-check.yml` fallisce il 3 di ogni mese se il lock non è del mese corrente o se gli URL rispondono 404; l'aggiornamento resta `make geodata-update` con conferma umana.
 
 ## PeeringDB: licenza e conseguenze
 
@@ -64,6 +71,27 @@ CC BY 4.0 (sezione 3(a)) chiede: l'identificazione dell'autore nel modo indicato
 - Facoltativo, quando il lettore MMDB esiste (M1): il rilascio (mese) letto dai metadati del file.
 - **Natural Earth**: "Made with Natural Earth." con link a https://www.naturalearthdata.com. Non richiesto (pubblico dominio), si mostra per cortesia. it: "Confini dei paesi: Natural Earth, pubblico dominio." / en: "Country borders: Natural Earth, public domain."
 - Se in futuro i dati DB-IP vengono trasformati (sottoinsiemi, conversione di formato), la frase "senza modifiche" va sostituita con la descrizione della modifica (CC BY 4.0, 3(a)(1)(B)).
+
+## Componenti previsti in M1 (da verificare al merge di ogni passo)
+
+Dal piano `docs/plans/M1.md` §3; diventano righe della tabella sotto quando entrano davvero nel build (le righe Go si verificano anche con `engine/linked-packages.txt`, ADR-047).
+
+| Componente | Versione prevista | Licenza | Dove | Passo |
+|---|---|---|---|---|
+| `androidx.room3:room3-runtime`, `room3-compiler` (KSP), `room3-paging`, plugin `androidx.room3` | 3.0.3 | Apache-2.0 | runtime (`:core:data`) e build | P0b |
+| `androidx.room3:room3-testing` | 3.0.3 | Apache-2.0 | solo test | P0b |
+| `androidx.sqlite:sqlite-framework` (SQLite di sistema, nessuna `.so`) | quella richiesta da Room 3.0.3 | Apache-2.0 | runtime | P0b |
+| `androidx.sqlite:sqlite-bundled-jvm` (solo se lo spike di P8a la rende utile) | idem | Apache-2.0 (SQLite pubblico dominio) | solo test | P8a |
+| KSP (`com.google.devtools.ksp`) | 2.3.14 | Apache-2.0 | solo build | P0b |
+| `androidx.paging:paging-runtime`, `paging-compose`, `paging-testing` (test) | 3.5.3 | Apache-2.0 | runtime (feature) e test | P0b |
+| `github.com/oschwald/maxminddb-golang/v2` | v2.9.1 | ISC | runtime (`.so`) | P6 |
+| `golang.org/x/net/dns/dnsmessage` (modulo già nel grafo, ora linkato) | quella in `go.mod` | BSD-3 | runtime (`.so`) | P5a |
+| `github.com/maxmind/mmdbwriter` | ultima stabile in P6 | Apache-2.0 | solo test Go | P6 |
+| Public Suffix List (`public_suffix_list.dat`, commit fissato di `publicsuffix/list`) | commit fissato in P10a | MPL-2.0 (file separato, compatibile con GPL-3.0) | risorsa di `:core:model` | P10a |
+
+Nessun componente nuovo per il DoT (ADR-051): `crypto/tls` e `crypto/x509` sono della libreria standard di Go.
+
+**Servizi esterni raggiunti dall'app** (solo per conto delle altre app, regola d'oro 1): il resolver DoT scelto dall'utente per inoltrare le query DNS (ADR-051), default **Quad9** (`dns.quad9.net`, https://quad9.net), alternativa **Cloudflare** (`one.one.one.one`, https://1.1.1.1) o uno personalizzato; con "DNS della rete" i DNS della rete sottostante. Nessun altro servizio.
 
 ## Componenti software (verificato in P8, 2026-11-28)
 
