@@ -33,6 +33,13 @@ Nota: su Android 10 (emulatore API 29) un aggiornamento con `adb install -r` da 
 - Il passo di pubblicazione del job `geodata-mirror` (comandi `gh` in `ci.yml`) **non** ha un autotest (ADR-048): lo controllano `make lint-workflows` (shellcheck), la revisione `privacy-reviewer` e la verifica su GitHub dopo il merge (prima release creata, secondo push senza cambiamenti). Una prova locale con un `gh` finto, non versionata, è descritta nella consegna di P11.
 - `check-paths` con l'identità del runner: `HOME=/home/runner` e uno stub di `id -un` nel `PATH`, sugli APK veri (procedura di ADR-025), da ripetere quando cambiano le dipendenze o i dataset: un dataset che contiene la parola `runner` farebbe fallire l'APK di release in CI, senza eccezioni possibili.
 
+### Misura della CPU della UI (M1, P1)
+Build di misura: `make apk-release ENGINE_STAGE=…` con `<profileable android:shell="true"/>` aggiunto nell'`<application>` del manifest **solo nella copia di lavoro** (mai committato). Poi `zipalign -f -P 16 4` e `apksigner sign` con una chiave usa e getta generata in una cartella `/var/tmp/hopwatch-<passo>-key` (700), cancellata alla fine; mai la chiave di release. Installazione pulita (`adb uninstall dev.hopwatch`: la firma cambia), `appops set dev.hopwatch ACTIVATE_VPN allow`, avvio della VPN dalla Home, 20 s di assestamento.
+- Tick: `utime + stime` (campi 14 e 15) di `/proc/<pid>/stat` e di `/proc/<pid>/task/*/stat` all'inizio e alla fine di 60 s (`CLK_TCK = 100`, quindi 60 tick = 1 % di un core). Controllo con l'app in background.
+- Profilo: `adb shell simpleperf record --app dev.hopwatch -e cpu-clock -f 1000 -g --duration 60 -o /data/local/tmp/x.data`, poi `simpleperf report -i … --sort comm` e `--comms dev.hopwatch --children --sort symbol`. Sull'emulatore senza `--app` (`-p <pid>`) simpleperf non ha i permessi; servono `cpu-clock`, gli eventi hardware non ci sono.
+- `dumpsys gfxinfo dev.hopwatch reset` prima e `Total frames rendered` dopo: 0 frame con ricomposizioni in corso significa che cambia lo stato ma non il disegno.
+- L'emulatore x86_64 su un host veloce è ≈ 6 volte più rapido del Pixel a riposo (Home debug di M0: 0,73 % contro 4,6 %): sull'emulatore vale il confronto prima/dopo, il valore assoluto si misura sul Pixel.
+
 ## Manuali su Pixel / GrapheneOS (checklist per milestone)
 
 **Base (M0–M1)**

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.hopwatch.ui.home
 
+import android.text.format.Formatter
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -39,6 +42,11 @@ import kotlinx.coroutines.withContext
  * through a process-wide StateFlow; the engine counters are polled once per
  * second only while the UI collects [uiState] (lifecycle STARTED) and the VPN
  * is on, so a hidden screen costs nothing.
+ *
+ * The polling loop, the byte formatting and the comparison run on
+ * [computeDispatcher]: the main thread wakes up, and the screen recomposes,
+ * only when a value the Home shows changes ([HomeStats]; docs/plans/M1.md, P1,
+ * docs/plans/M0-P7.md #8: polling `uptimeMs` recomposed the Home every second).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel(
@@ -47,7 +55,10 @@ class HomeViewModel(
     private val stats: suspend () -> EngineStats?,
     private val hasNetworkPermission: () -> Boolean,
     private val hasLocalNetworkPermission: () -> Boolean = { true },
+    /** Formats a byte count at the precision the Home shows (`Formatter.formatShortFileSize`). */
+    private val formatBytes: (Long) -> String = Long::toString,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
     private val local =
         MutableStateFlow(
@@ -59,11 +70,13 @@ class HomeViewModel(
     private val effectChannel = Channel<HomeEffect>(Channel.BUFFERED)
     val effects: Flow<HomeEffect> = effectChannel.receiveAsFlow()
 
-    private val statsFlow: Flow<EngineStats?> =
+    private val statsFlow: Flow<HomeStats?> =
         vpnState
             .map { it is VpnState.On }
             .distinctUntilChanged()
             .flatMapLatest { on -> if (on) pollStats() else flowOf(null) }
+            .distinctUntilChanged()
+            .flowOn(computeDispatcher)
 
     val uiState: StateFlow<HomeUiState> =
         combine(local, vpnState, statsFlow) { l, vpn, s -> l.toUiState(vpn, s) }
@@ -121,13 +134,32 @@ class HomeViewModel(
     // Read from the sources, not from uiState: it is not updated while nobody collects it.
     private fun currentState(): HomeUiState = local.value.toUiState(vpnState.value, stats = null)
 
-    private fun pollStats(): Flow<EngineStats?> =
+    private fun pollStats(): Flow<HomeStats?> =
         flow {
+            // At rest the byte counters do not move: format them only when they change.
+            val up = LastFormatted(formatBytes)
+            val down = LastFormatted(formatBytes)
             while (true) {
-                emit(stats())
+                emit(stats()?.let { HomeStats.from(it, formatUp = up::format, formatDown = down::format) })
                 delay(STATS_INTERVAL_MS)
             }
         }
+
+    /** Remembers the last formatted value (one per counter, used by a single poll loop). */
+    private class LastFormatted(
+        private val formatBytes: (Long) -> String,
+    ) {
+        private var bytes = -1L
+        private var text = ""
+
+        fun format(value: Long): String {
+            if (value != bytes) {
+                text = formatBytes(value)
+                bytes = value
+            }
+            return text
+        }
+    }
 
     // The first engine call loads libgojni.so: keep it off the main thread.
     private suspend fun loadEngineStatus(): EngineStatus =
@@ -159,7 +191,7 @@ class HomeViewModel(
     ) {
         fun toUiState(
             vpn: VpnState,
-            stats: EngineStats?,
+            stats: HomeStats?,
         ) = HomeUiState(
             engine = engine,
             vpn = vpn,
@@ -173,7 +205,7 @@ class HomeViewModel(
     companion object {
         const val STATS_INTERVAL_MS = 1_000L
 
-        // Manual wiring until Hilt arrives in M1 (docs/plans/M0.md, §2).
+        // Manual wiring (ADR-049).
         fun factory(
             graph: AppGraph,
             hasNetworkPermission: () -> Boolean,
@@ -181,12 +213,15 @@ class HomeViewModel(
         ): ViewModelProvider.Factory =
             viewModelFactory {
                 initializer {
+                    // The Application context: the ViewModel outlives the Activity.
+                    val app = checkNotNull(this[APPLICATION_KEY])
                     HomeViewModel(
                         engine = GomobileEngineBinding,
                         vpnState = graph.vpnState.state,
                         stats = graph.engineClient::stats,
                         hasNetworkPermission = hasNetworkPermission,
                         hasLocalNetworkPermission = hasLocalNetworkPermission,
+                        formatBytes = { Formatter.formatShortFileSize(app, it) },
                     )
                 }
             }

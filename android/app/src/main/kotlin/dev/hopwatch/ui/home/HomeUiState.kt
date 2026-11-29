@@ -23,11 +23,41 @@ sealed interface EngineStatus {
     data object Unavailable : EngineStatus
 }
 
+/**
+ * The engine counters the Home shows, and nothing else (docs/plans/M1.md, P1).
+ * The engine is polled once per second, but a new value reaches the UI only
+ * when one of these fields changes: `uptimeMs` and the cumulative counters
+ * that are not shown would otherwise recompose the screen on every tick.
+ * Byte counts are formatted at the displayed precision, so traffic below that
+ * precision does not change the state either.
+ */
+data class HomeStats(
+    val tcpActive: Long,
+    val udpActive: Long,
+    val bytesUp: String,
+    val bytesDown: String,
+    val protectErrors: Long,
+) {
+    companion object {
+        fun from(
+            stats: EngineStats,
+            formatUp: (Long) -> String,
+            formatDown: (Long) -> String = formatUp,
+        ) = HomeStats(
+            tcpActive = stats.tcpActive,
+            udpActive = stats.udpActive,
+            bytesUp = formatUp(stats.bytesUp),
+            bytesDown = formatDown(stats.bytesDown),
+            protectErrors = stats.protectErrors,
+        )
+    }
+}
+
 data class HomeUiState(
     val engine: EngineStatus = EngineStatus.Loading,
     val vpn: VpnState = VpnState.Off,
-    /** Engine counters, polled once per second only while the screen is visible and the VPN is on. */
-    val stats: EngineStats? = null,
+    /** Shown counters; polled only while the screen is visible and the VPN is on. */
+    val stats: HomeStats? = null,
     /** GrapheneOS "Network" permission revoked for HopWatch (`NetworkAccess`, ADR-037). */
     val networkPermissionDenied: Boolean = false,
     /**

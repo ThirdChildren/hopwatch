@@ -34,6 +34,10 @@ class HomeViewModelTest {
     private val dispatcher: TestDispatcher = StandardTestDispatcher()
     private val vpnState = MutableStateFlow<VpnState>(VpnState.Off)
     private var statsCalls = 0
+
+    /** Engine counters returned by the n-th poll (1-based). */
+    private var statsSource: (Int) -> EngineStats = { EngineStats(tcpActive = it.toLong()) }
+    private val formattedBytes = mutableListOf<Long>()
     private var networkPermission = true
     private var localNetworkPermission = true
     private val ready = EngineStatus.Ready(engineVersion = "engine/0.1.0+api.1")
@@ -54,12 +58,26 @@ class HomeViewModelTest {
             vpnState = vpnState,
             stats = {
                 statsCalls++
-                EngineStats(tcpActive = statsCalls.toLong())
+                statsSource(statsCalls)
             },
             hasNetworkPermission = { networkPermission },
             hasLocalNetworkPermission = { localNetworkPermission },
+            // Shown precision: whole kilobytes.
+            formatBytes = {
+                formattedBytes += it
+                "${it / 1_000} kB"
+            },
             ioDispatcher = dispatcher,
+            computeDispatcher = dispatcher,
         )
+
+    private fun shown(
+        tcpActive: Long = 0,
+        udpActive: Long = 0,
+        bytesUp: String = "0 kB",
+        bytesDown: String = "0 kB",
+        protectErrors: Long = 0,
+    ) = HomeStats(tcpActive, udpActive, bytesUp, bytesDown, protectErrors)
 
     @Test
     fun showsCompatibleEngineVersion() =
@@ -143,7 +161,7 @@ class HomeViewModelTest {
                     assertTrue(it.vpn is VpnState.On)
                     assertTrue(it.canStop)
                 }
-                assertEquals(EngineStats(tcpActive = 1), awaitItem().stats)
+                assertEquals(shown(tcpActive = 1), awaitItem().stats)
 
                 vpnState.value = VpnState.Stopping
                 assertEquals(VpnState.Stopping, awaitItem().vpn)
@@ -177,6 +195,97 @@ class HomeViewModelTest {
 
             advanceTimeBy(10_000)
             assertEquals("screen hidden: polling stopped", 4, statsCalls)
+        }
+
+    @Test
+    fun countersThatAreNotShownDoNotEmit() =
+        runTest(dispatcher) {
+            // docs/plans/M0-P7.md #8: uptimeMs changes on every poll.
+            statsSource = {
+                EngineStats(
+                    uptimeMs = it * 1_000L,
+                    tcpActive = 2,
+                    udpActive = 1,
+                    tcpOpened = it.toLong(),
+                    udpOpened = it.toLong(),
+                    dialErrors = it.toLong(),
+                    udpDropped = it.toLong(),
+                    nonUnicastDropped = it.toLong(),
+                )
+            }
+            vpnState.value = VpnState.On(alwaysOn = false, lockdown = false)
+            val vm = viewModel()
+            vm.uiState.test {
+                runCurrent()
+                assertEquals(shown(tcpActive = 2, udpActive = 1), expectMostRecentItem().stats)
+
+                advanceTimeBy(10_000)
+                runCurrent()
+                assertTrue("still polling", statsCalls >= 10)
+                expectNoEvents()
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertEquals("unchanged bytes are formatted once per counter", listOf(0L, 0L), formattedBytes)
+        }
+
+    @Test
+    fun bytesBelowTheShownPrecisionDoNotEmit() =
+        runTest(dispatcher) {
+            // 1 000 + 10 B per poll: the shown value (whole kB) changes only at the 100th poll.
+            statsSource = { EngineStats(bytesUp = 1_000L + it * 10L, bytesDown = 5_000L + it) }
+            vpnState.value = VpnState.On(alwaysOn = false, lockdown = false)
+            val vm = viewModel()
+            vm.uiState.test {
+                runCurrent()
+                assertEquals(shown(bytesUp = "1 kB", bytesDown = "5 kB"), expectMostRecentItem().stats)
+
+                advanceTimeBy(98_000)
+                runCurrent()
+                expectNoEvents()
+
+                advanceTimeBy(1_000)
+                runCurrent()
+                assertEquals(shown(bytesUp = "2 kB", bytesDown = "5 kB"), awaitItem().stats)
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertTrue("formatted in the ViewModel", formattedBytes.isNotEmpty())
+        }
+
+    @Test
+    fun everyShownValueEmitsWhenItChanges() =
+        runTest(dispatcher) {
+            val base = EngineStats(uptimeMs = 0, tcpActive = 1, udpActive = 1, bytesUp = 1_000, bytesDown = 1_000)
+            val steps =
+                listOf(
+                    base,
+                    base.copy(uptimeMs = 1_000, tcpActive = 2),
+                    base.copy(uptimeMs = 2_000, tcpActive = 2, udpActive = 3),
+                    base.copy(uptimeMs = 3_000, tcpActive = 2, udpActive = 3, bytesDown = 7_000),
+                    base.copy(uptimeMs = 4_000, tcpActive = 2, udpActive = 3, bytesDown = 7_000, protectErrors = 1),
+                )
+            statsSource = { steps[minOf(it, steps.size) - 1].copy(uptimeMs = it * 1_000L) }
+            vpnState.value = VpnState.On(alwaysOn = false, lockdown = false)
+            val vm = viewModel()
+            vm.uiState.test {
+                runCurrent()
+                val first = shown(tcpActive = 1, udpActive = 1, bytesUp = "1 kB", bytesDown = "1 kB")
+                assertEquals(first, expectMostRecentItem().stats)
+                listOf(
+                    shown(tcpActive = 2, udpActive = 1, bytesUp = "1 kB", bytesDown = "1 kB"),
+                    shown(tcpActive = 2, udpActive = 3, bytesUp = "1 kB", bytesDown = "1 kB"),
+                    shown(tcpActive = 2, udpActive = 3, bytesUp = "1 kB", bytesDown = "7 kB"),
+                    shown(tcpActive = 2, udpActive = 3, bytesUp = "1 kB", bytesDown = "7 kB", protectErrors = 1),
+                ).forEach { expected ->
+                    advanceTimeBy(1_000)
+                    runCurrent()
+                    assertEquals(expected, awaitItem().stats)
+                }
+
+                advanceTimeBy(5_000)
+                runCurrent()
+                expectNoEvents()
+                cancelAndIgnoreRemainingEvents()
+            }
         }
 
     @Test

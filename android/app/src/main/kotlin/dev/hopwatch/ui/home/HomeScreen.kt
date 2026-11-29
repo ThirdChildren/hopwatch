@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.hopwatch.ui.home
 
-import android.text.format.Formatter
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -33,7 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.hopwatch.R
 import dev.hopwatch.core.engine.EngineErrorCode
-import dev.hopwatch.core.engine.EngineStats
 import dev.hopwatch.ui.theme.HopWatchTheme
 import dev.hopwatch.vpn.VpnError
 import dev.hopwatch.vpn.VpnState
@@ -193,20 +190,15 @@ private fun errorText(error: VpnState.Error): Int =
     }
 
 @Composable
-private fun StatsCard(stats: EngineStats) {
+private fun StatsCard(stats: HomeStats) {
     SectionCard(title = R.string.home_stats_title) {
-        val context = LocalContext.current
         Text(
             text = stringResource(R.string.home_stats_connections, stats.tcpActive, stats.udpActive),
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
             text =
-                stringResource(
-                    R.string.home_stats_bytes,
-                    Formatter.formatShortFileSize(context, stats.bytesUp),
-                    Formatter.formatShortFileSize(context, stats.bytesDown),
-                ),
+                stringResource(R.string.home_stats_bytes, stats.bytesUp, stats.bytesDown),
             style = MaterialTheme.typography.bodyMedium,
         )
         if (stats.protectErrors > 0) {
@@ -274,7 +266,14 @@ private fun HomeScreenOnPreview() {
                 HomeUiState(
                     engine = EngineStatus.Ready(engineVersion = "engine/0.1.0+api.1"),
                     vpn = VpnState.On(alwaysOn = true, lockdown = true),
-                    stats = EngineStats(tcpActive = 12, udpActive = 3, bytesUp = 1_048_576, bytesDown = 8_388_608),
+                    stats =
+                        HomeStats(
+                            tcpActive = 12,
+                            udpActive = 3,
+                            bytesUp = "1,0 MB",
+                            bytesDown = "8,4 MB",
+                            protectErrors = 0,
+                        ),
                 ),
             onStart = {},
             onStop = {},
