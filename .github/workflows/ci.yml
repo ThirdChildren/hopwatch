@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Thin CI over the Makefile (ADR-016, ADR-020, ADR-022). This file only
+# Thin CI over the Makefile (ADR-016, ADR-020, ADR-022). The ci job only
 # prepares the toolchain; every test, build and check runs inside `make ci`,
 # exactly as on a developer machine. A new check goes into `make ci`, not here.
-# No secrets, no third-party services, no build scans. Actions are pinned to
-# full commit SHAs (resolved with `gh api`), the tag is in the comment.
+# The geodata-mirror job is the one exception, on purpose (ADR-048): it runs
+# only data/fetch-geodata.sh and publishes the datasets with the gh commands
+# written below, so that the only job holding a write token runs as little
+# code as possible.
+# No secrets, no third-party services, no build scans. Only actions/* actions,
+# pinned to full commit SHAs (resolved with `gh api`), the tag is in the comment.
 name: ci
 
 on:
@@ -17,7 +21,8 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   # Superseded runs on branches and PRs are cancelled; every commit on main
-  # keeps its own result.
+  # keeps its own result. Runs on main never overlap, so two geodata-mirror
+  # jobs never publish at the same time.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -54,8 +59,8 @@ jobs:
             android/gradle/wrapper/gradle-wrapper.properties
             android/**/*.gradle.kts
 
-      - name: Validate the Gradle wrapper
-        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      # The Gradle wrapper jar is verified by `make check-wrapper`, inside
+      # `make ci`, before anything runs ./gradlew (ADR-053).
 
       # ANDROID_HOME is set by the runner image (/usr/local/lib/android/sdk)
       # and the Makefile reads it from the environment (`?=`). The NDK path is
@@ -73,6 +78,19 @@ jobs:
             sudo apt-get install -y --no-install-recommends rsync
           fi
 
+      # Datasets of data/geodata.lock (ADR-048): `make ci` installs them into
+      # the APKs from this cache, else from the geodata-<month> release, else
+      # from DB-IP and Natural Earth, always checking the SHA-256 of the lock.
+      # The cache is saved only when the job succeeds. geodata-mirror never
+      # restores it: actions/cache extracts its archive into the workspace
+      # without filtering on `path`, so a cache written by compromised code in
+      # this job could replace files of the job that holds the write token.
+      - name: Cache the datasets
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/cache/
+          key: geodata-${{ hashFiles('data/geodata.lock') }}
+
       - name: make ci
         run: make ci
 
@@ -80,6 +98,8 @@ jobs:
       # from a fork) runs its own copy of this file and could publish an APK
       # built from foreign code under the same name. Sign only an APK from a
       # main push run, checked as described in docs/plans/M0.md §13.
+      # The debug APK is built and checked by `make ci` but never published
+      # (ADR-052).
       - name: Upload unsigned release APK
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -89,11 +109,146 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload debug APK
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+  # Mirror of the datasets in the releases of this repository (ADR-048): the
+  # only job with a write token, only after a green ci job on a push to main
+  # (never on pull requests). It restores no cache and runs no Gradle, no make
+  # target and no project code other than data/fetch-geodata.sh.
+  # Who sees the token: actions/checkout receives it as its default `token`
+  # input (persist-credentials: false keeps it out of .git/config), and the
+  # publishing step has it as GH_TOKEN. fetch-geodata.sh gets it in no
+  # variable, but it runs before the publishing step and could still reach it
+  # (through $GITHUB_ENV / BASH_ENV or $GITHUB_PATH, or from the runner's
+  # memory). So the only steps before publishing are the pinned GitHub
+  # checkout action and that script, as already merged on main.
+  # The publishing step only adds: it creates the release geodata-<DB-IP
+  # month of the lock> if it is missing and uploads the missing assets; an
+  # existing asset with other content fails the job. Never --clobber, never a
+  # deletion.
+  geodata-mirror:
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: app-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 7
+          persist-credentials: false
+
+      # Downloads every entry of the lock into data/cache/sha256/<sha256>/
+      # (from the geodata-<month> release, or from DB-IP and Natural Earth on
+      # the first run of a lock, about 10 MB), each file checked against the
+      # SHA-256 of the committed lock. No token in its environment.
+      - name: Download and verify the datasets
+        run: data/fetch-geodata.sh
+
+      - name: Publish the missing assets of the geodata release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          lock=data/geodata.lock
+          out="$RUNNER_TEMP/geodata-release"
+          remote="$RUNNER_TEMP/geodata-remote"
+          notes="$RUNNER_TEMP/geodata-notes.md"
+          rm -rf "$out" "$remote"
+          mkdir -p "$out" "$remote"
+
+          # Tag: the DB-IP month of the lock; every DB-IP entry must agree.
+          months="$(awk '$1 ~ /^dbip-[a-z]+-lite-[0-9][0-9][0-9][0-9]-[0-9][0-9]\.mmdb\.gz$/ {
+            m = $1; sub(/^dbip-[a-z]+-lite-/, "", m); sub(/\.mmdb\.gz$/, "", m); print m }' "$lock" | sort -u)"
+          if [[ ! "$months" =~ ^[0-9]{4}-(0[1-9]|1[0-2])$ ]]; then
+            echo "::error::the DB-IP entries of $lock must share one month, found: ${months//$'\n'/ }"
+            exit 1
+          fi
+          month="$months"
+          tag="geodata-$month"
+
+          # Assets: the files of the lock, byte for byte as downloaded and
+          # verified by fetch-geodata.sh, then SHA256SUMS and ATTRIBUTION.txt.
+          # Their content depends only on the lock, so a later run of the
+          # same lock builds identical files.
+          names=()
+          : >"$out/SHA256SUMS"
+          while read -r name _url sha _dest; do
+            if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ || ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::invalid entry in $lock: $name"
+              exit 1
+            fi
+            case "$name" in SHA256SUMS | ATTRIBUTION.txt)
+              echo "::error::$name is a reserved asset name"
+              exit 1
+              ;;
+            esac
+            cp "data/cache/sha256/$sha/$name" "$out/$name"
+            printf '%s  %s\n' "$sha" "$name" >>"$out/SHA256SUMS"
+            names+=("$name")
+          done < <(awk '$1 !~ /^#/ && NF > 0' "$lock")
+          (cd "$out" && sha256sum -c --strict SHA256SUMS)
+
+          cat >"$out/ATTRIBUTION.txt" <<EOF
+          Mirror of the datasets pinned in data/geodata.lock of HopWatch
+          (https://github.com/$GH_REPO), DB-IP month $month. The files are
+          byte for byte the ones downloaded from the URLs of the lock: not
+          modified, not decompressed. SHA-256 of every file in SHA256SUMS.
+
+          dbip-*-lite-$month.mmdb.gz
+            IP Geolocation by DB-IP (https://db-ip.com).
+            DB-IP Lite databases by DB-IP.com, licensed under Creative Commons
+            Attribution 4.0 International (CC BY 4.0,
+            https://creativecommons.org/licenses/by/4.0/). Unmodified, provided
+            as is, without warranties.
+
+          ne_50m_admin_0_countries.geojson
+            Made with Natural Earth (https://www.naturalearthdata.com).
+            Public domain.
+          EOF
+          names+=(SHA256SUMS ATTRIBUTION.txt)
+
+          {
+            cat "$out/ATTRIBUTION.txt"
+            printf '\nSHA-256:\n\n```\n'
+            cat "$out/SHA256SUMS"
+            printf '```\n\nPublished by the geodata-mirror job of ci.yml at %s.\n' "$GITHUB_SHA"
+          } >"$notes"
+
+          view_rc=0
+          view="$(gh release view "$tag" --json tagName 2>&1)" || view_rc=$?
+          if [[ "$view_rc" -eq 0 ]]; then
+            echo "release $tag exists"
+          elif [[ "$view" == *"release not found"* ]]; then
+            gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
+              --title "Datasets $month (mirror of data/geodata.lock)" --notes-file "$notes"
+            echo "release $tag created"
+          else
+            printf '%s\n' "$view" >&2
+            echo "::error::cannot read the release $tag"
+            exit 1
+          fi
+
+          existing="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+          for name in "${names[@]}"; do
+            if grep -q -x -F -- "$name" <<<"$existing"; then
+              gh release download "$tag" --pattern "$name" --dir "$remote"
+              want="$(sha256sum <"$out/$name" | cut -d ' ' -f 1)"
+              got="$(sha256sum <"$remote/$name" | cut -d ' ' -f 1)"
+              if [[ "$want" != "$got" ]]; then
+                echo "::error::asset $name of $tag has SHA-256 $got, this run built $want from the lock: not replaced (ADR-048)"
+                exit 1
+              fi
+              echo "same       $name"
+            else
+              gh release upload "$tag" "$out/$name"
+              echo "uploaded   $name"
+            fi
+          done
+
+          existing="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+          for name in "${names[@]}"; do
+            grep -q -x -F -- "$name" <<<"$existing" || { echo "::error::$name missing from $tag"; exit 1; }
+          done
+          echo "release $tag: ${#names[@]} assets present"

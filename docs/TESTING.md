@@ -10,6 +10,8 @@
 | Room migrazioni | `android/core/data` | `./gradlew :core:data:testDebugUnitTest` |
 | Screenshot (mappa, schermate) | `android/feature/*` | Roborazzi/Paparazzi |
 | Strumentali | emulatore API 29 e ultima stabile (AOSP `default`) | `./gradlew connectedDebugAndroidTest` (fuori da `make ci`, vedi sotto) |
+| Script e dataset | `scripts/`, `data/`, `Makefile` | `make test-scripts` (check-paths anche UTF-16LE, `check-wrapper` con jar e `gradle-wrapper.properties` alterati), `make test-geodata` (fetch con cache, mirror e origine; controllo mensile con `GEODATA_TODAY`), entrambi in `make ci` |
+| Lint di workflow e script | `.github/workflows/`, `data/*.sh`, `scripts/*.sh` | `make lint-workflows` (actionlint + shellcheck sui blocchi `run:`), `make lint-scripts`; fuori da `make ci` |
 
 Fixture: `engine/testdata/*.pcap`, generate in un ambiente controllato e senza dati personali. Ogni fixture è descritta in `engine/testdata/README.md`.
 
@@ -24,6 +26,12 @@ Il test concede il consenso con `appops set dev.hopwatch ACTIVATE_VPN allow` (eq
 **Verifica manuale sull'emulatore** (fatta in P6 su API 29 e 37): VPN avviata dalla Home (sulle immagini API 37 compaiono le richieste di notifiche e "Dispositivi nelle vicinanze"), poi il browser di test dell'immagine (`am start -a android.intent.action.VIEW -n org.chromium.webview_shell/.WebViewBrowserActivity -d https://example.org/`; le immagini AOSP non hanno `curl`, `toybox nc` sì) carica la pagina con la VPN attiva; dopo "Ferma" (dalla Home o dalla notifica) `tun0` sparisce e la pagina si carica direttamente. I contatori del motore, senza indirizzi, si leggono con `adb shell dumpsys activity service dev.hopwatch/.vpn.HopVpnService` (stato, `tcpOpened`, `bytesDown`, `dialErrors`, `protectErrors`).
 
 Nota: su Android 10 (emulatore API 29) un aggiornamento con `adb install -r` da un APK **senza** `INTERNET` (quello di P2) lascia l'app senza rete: `socket()` fallisce con `EPERM` e ogni connessione riceve un RST (`dialErrors` sale). Con una disinstallazione e una nuova installazione funziona. Causa probabile: Android 10 non aggiorna la mappa BPF dei permessi di `netd` quando un aggiornamento aggiunge `INTERNET` (non verificato nel sorgente).
+
+### CI dei dataset (M1, P11)
+
+- `data/test-fetch.sh` fa girare `fetch-geodata.sh` e `check-geodata-age.sh` contro un server HTTP locale (127.0.0.1) che fa da DB-IP, Natural Earth, pagine di DB-IP e mirror; i file sono sintetici e `GEODATA_MIRROR` è sempre impostata, quindi l'autotest non contatta mai GitHub né DB-IP.
+- Il passo di pubblicazione del job `geodata-mirror` (comandi `gh` in `ci.yml`) **non** ha un autotest (ADR-048): lo controllano `make lint-workflows` (shellcheck), la revisione `privacy-reviewer` e la verifica su GitHub dopo il merge (prima release creata, secondo push senza cambiamenti). Una prova locale con un `gh` finto, non versionata, è descritta nella consegna di P11.
+- `check-paths` con l'identità del runner: `HOME=/home/runner` e uno stub di `id -un` nel `PATH`, sugli APK veri (procedura di ADR-025), da ripetere quando cambiano le dipendenze o i dataset: un dataset che contiene la parola `runner` farebbe fallire l'APK di release in CI, senza eccezioni possibili.
 
 ## Manuali su Pixel / GrapheneOS (checklist per milestone)
 

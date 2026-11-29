@@ -3,7 +3,8 @@
 #
 # Self-test for scripts/check-paths.sh. Builds small synthetic archives (no real
 # build output, no real paths) and runs the checker under a fake identity: HOME
-# is overridden and `id -un` is shadowed by a stub on PATH. The default identity
+# is overridden and `id -un` is shadowed by a stub on PATH (other `id` calls go
+# to the real one, wherever it is installed). The default identity
 # mirrors the GitHub runner (HOME=/home/runner, user `runner`), where the user
 # name is a dictionary word that also occurs as a code identifier.
 #
@@ -18,12 +19,15 @@ for tool in zip unzip strings; do
   command -v "$tool" >/dev/null || { echo "test-check-paths: '$tool' is required" >&2; exit 2; }
 done
 
+real_id="$(command -v id)"
+[[ "$real_id" == /* ]] || { echo "test-check-paths: 'id' not found as a command" >&2; exit 2; }
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/id" <<'EOF'
 #!/bin/sh
-if [ "$1" = "-un" ]; then echo "$FAKE_USER"; else exec /usr/bin/id "$@"; fi
+if [ "$1" = "-un" ]; then echo "$FAKE_USER"; else exec "$REAL_ID" "$@"; fi
 EOF
 chmod +x "$tmp/bin/id"
 
@@ -52,14 +56,29 @@ mkzip() {
   (cd "$d" && zip -q -r "$out" .)
 }
 
+# mkzip16 OUT NAME=CONTENT: like mkzip, one entry holding CONTENT as UTF-16LE
+# between two NUL-padded binary blocks (as in a resources.arsc string pool).
+mkzip16() {
+  local out="$1" spec="$2" d s i
+  d="$(mktemp -d "$tmp/z.XXXXXX")"
+  s="${spec#*=}"
+  mkdir -p "$d/$(dirname "${spec%%=*}")"
+  {
+    printf '\001\002\000\000'
+    for ((i = 0; i < ${#s}; i++)); do printf '%s\000' "${s:i:1}"; done
+    printf '\000\000\003\004'
+  } >"$d/${spec%%=*}"
+  (cd "$d" && zip -q -r "$out" .)
+}
+
 pass=0
 fail=0
 # expect NAME WANT_EXIT USER ALLOWFILE ARGS...: run the checker and compare the exit code.
 expect() {
   local name="$1" want="$2" user="$3" allow="$4"
   shift 4
-  local got=0
-  out="$(FAKE_USER="$user" HOME="/home/$user" PATH="$tmp/bin:$PATH" CHECK_PATHS_ALLOW="$allow" \
+  local got=0 out
+  out="$(FAKE_USER="$user" REAL_ID="$real_id" HOME="/home/$user" PATH="$tmp/bin:$PATH" CHECK_PATHS_ALLOW="$allow" \
     "$checker" "$@" 2>&1)" || got=$?
   if [[ "$got" == "$want" ]]; then
     pass=$((pass + 1))
@@ -74,7 +93,7 @@ expect() {
 
 f="$tmp/f"
 mkdir -p "$f/clean" "$f/home" "$f/ident" "$f/manifest" "$f/word" "$f/homeexact" "$f/alice" "$f/rel" \
-  "$f/relpath" "$f/aarword" "$f/otherdex"
+  "$f/relpath" "$f/aarword" "$f/otherdex" "$f/u16home" "$f/u16rel" "$f/u16word" "$f/u16clean"
 
 mkzip "$f/inner-clean.jar" "a/B.class=hello world"
 mkzip "$f/clean/engine.aar" "classes.jar.txt=placeholder"
@@ -93,6 +112,11 @@ mkzip "$f/relpath/app-release-unsigned.apk" "classes10.dex=/home/runner/work/hop
 mkzip "$f/aarword/engine.aar" "classes.jar=runner"
 # The identifier in a different dex than the reviewed one.
 mkzip "$f/otherdex/app-debug.apk" "classes7.dex=runner"
+# UTF-16LE strings, invisible to plain `strings -a`.
+mkzip16 "$f/u16home/app-debug.apk" "resources.arsc=/home/runner/work/hopwatch/hopwatch/engine"
+mkzip16 "$f/u16rel/app-release-unsigned.apk" "resources.arsc=/home/runner/work/hopwatch/hopwatch/engine"
+mkzip16 "$f/u16word/app-release-unsigned.apk" "res/layout/a.xml=built by runner"
+mkzip16 "$f/u16clean/app-release-unsigned.apk" "resources.arsc=HopWatch connections"
 
 none="$tmp/no-allow"
 : >"$none"
@@ -123,6 +147,13 @@ expect "committed allowlist: other dex fails"              1 runner "$real_allow
 expect "release/aar entries in an allowlist are ignored"   1 runner "$tmp/allow" --strict "$f/rel/app-release-unsigned.apk"
 expect "release path entry in an allowlist is ignored"     1 runner "$tmp/allow" --strict "$f/relpath/app-release-unsigned.apk"
 expect "aar entry in an allowlist is ignored"              1 runner "$tmp/allow" --strict "$f/aarword/engine.aar"
+# 1d(b): UTF-16LE strings are scanned too.
+expect "UTF-16LE: HOME in a debug APK, strict, fails"     1 runner "$none" --strict "$f/u16home/app-debug.apk"
+expect "UTF-16LE: HOME in a debug APK is a warning"       0 runner "$none" "$f/u16home/app-debug.apk"
+expect "UTF-16LE: HOME in a release APK fails"            1 runner "$real_allow" "$f/u16rel/app-release-unsigned.apk"
+expect "UTF-16LE: user word in a release APK fails"       1 runner "$real_allow" --strict "$f/u16word/app-release-unsigned.apk"
+expect "UTF-16LE: other user, same file, is clean"        0 alice  "$none" --strict "$f/u16word/app-release-unsigned.apk"
+expect "UTF-16LE: clean text is clean"                    0 runner "$none" --strict "$f/u16clean/app-release-unsigned.apk"
 
 echo "test-check-paths: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

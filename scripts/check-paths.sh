@@ -3,7 +3,14 @@
 #
 # Fail (or warn) if build artifacts embed the build machine's home directory
 # or user name. Archives (.aar, .apk, .jar, .zip) are unpacked recursively and
-# every file is scanned with `strings -a`.
+# every file is scanned with `strings -a`, both as 8-bit text (UTF-8, MUTF-8 in
+# dex files) and as UTF-16LE (`strings -a -e l`: string pools of
+# resources.arsc and binary XML can be UTF-16).
+#
+# Not inspected: content that is compressed inside a file rather than stored
+# as a zip entry. The one known case is assets/dexopt/baseline.prof (ART
+# profile, zlib-compressed by AGP): it lists class and method descriptors of
+# the app, not build paths, and is not unpacked here.
 #
 # Usage: check-paths.sh [--strict] ARTIFACT...
 #   --strict  every finding is an error and every listed artifact must exist
@@ -120,7 +127,7 @@ for artifact in "$@"; do
           findings+="    $rel: ${s:0:160}"$'\n'
         fi
       fi
-    done < <(strings -a "$file" | grep -F -e "$home" -e "$user" || true)
+    done < <({ strings -a "$file"; strings -a -e l "$file"; } | grep -F -e "$home" -e "$user" || true)
   done < <(find "$work" -type f -print0 | sort -z)
 
   note=""

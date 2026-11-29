@@ -3,20 +3,31 @@
 #
 # Downloads the datasets pinned in data/geodata.lock, verifies their SHA-256
 # and installs them into android/app/src/main/assets/geo/ (ADR-018). Runs on
-# the development machine only (`make geodata`); CI never calls it.
+# the development machine (`make geodata`) and in CI (`make ci` and the
+# geodata-mirror job of .github/workflows/ci.yml, ADR-048).
 #
 #   fetch-geodata.sh                 download what is missing, verify, install
 #   fetch-geodata.sh update YYYY-MM  move the DB-IP entries of the lock to
 #                                    another month (asks before rewriting it)
 #
-# Downloads are cached by checksum in data/cache/sha256/<sha256>/<name>; a
-# cached file is used only if its SHA-256 matches the lock, otherwise it is
-# downloaded again. Installation is all or nothing: if any file fails its
-# checksum (or cannot be downloaded or decompressed) the script exits non-zero
-# and leaves the assets untouched. The assets/geo directory is generated and
-# is replaced as a whole.
+# Sources, in order, for every entry of the lock (ADR-048):
+#   1. the cache, data/cache/sha256/<sha256>/<name>: used only if its SHA-256
+#      matches the lock, otherwise downloaded again;
+#   2. the mirror, $GEODATA_MIRROR/geodata-<YYYY-MM>/<name>, where YYYY-MM is
+#      the DB-IP month of the lock: the release assets published by CI. A 404
+#      (no release for the month yet) moves on silently; a copy whose SHA-256
+#      differs from the lock is discarded with a warning;
+#   3. the URL of the lock (DB-IP, Natural Earth).
+# The SHA-256 of the lock is verified whatever the source. Installation is all
+# or nothing: if any file fails its checksum (or cannot be downloaded or
+# decompressed) the script exits non-zero and leaves the assets untouched. The
+# assets/geo directory is generated and is replaced as a whole. `update` always
+# downloads from DB-IP (a new month is not mirrored yet).
 #
 # Requires curl, sha256sum, sha1sum and gzip.
+#
+#   GEODATA_MIRROR   base URL of the mirror (https only; default: the releases
+#                    of the repository on GitHub); empty = no mirror
 #
 # Test hooks (data/test-fetch.sh), not meant for normal use:
 #   GEODATA_LOCK, GEODATA_CACHE, GEODATA_ROOT   alternative lock, cache, repository root
@@ -30,6 +41,9 @@ root=${GEODATA_ROOT:-$(dirname "$here")}
 lock=${GEODATA_LOCK:-$here/geodata.lock}
 cache=${GEODATA_CACHE:-$here/cache}
 dbip_page=${GEODATA_DBIP_PAGE:-https://db-ip.com/db/download}
+# Unset: the default mirror; set to the empty string: no mirror.
+mirror=${GEODATA_MIRROR-https://github.com/ThirdChildren/hopwatch/releases/download}
+mirror=${mirror%/}
 asset_rel=android/app/src/main/assets/geo
 assets=$root/$asset_rel
 
@@ -42,6 +56,7 @@ dbip_re='^dbip-(country|asn|city)-lite-[0-9]{4}-[0-9]{2}\.mmdb\.gz$'
 month_re='^[0-9]{4}-(0[1-9]|1[0-2])$'
 
 log() { printf 'geodata: %s\n' "$*"; }
+warn() { printf 'geodata: warning: %s\n' "$*" >&2; }
 err() { printf 'geodata: error: %s\n' "$*" >&2; }
 die() { err "$@"; exit 1; }
 
@@ -52,6 +67,11 @@ for tool in curl sha256sum sha1sum gzip; do
   command -v "$tool" >/dev/null 2>&1 || die "'$tool' is required"
 done
 [ -f "$lock" ] || die "lock file not found: $lock"
+if [ -n "$mirror" ] && ! matches "$mirror/geodata-2000-01/x" "$url_re"; then
+  if ! { [ "${GEODATA_INSECURE_LOCALHOST:-}" = 1 ] && matches "$mirror/geodata-2000-01/x" "$local_url_re"; }; then
+    die "invalid or non-https GEODATA_MIRROR '$mirror' (empty = no mirror)"
+  fi
+fi
 
 mkdir -p "$cache"
 work=$(mktemp -d "$cache/tmp.XXXXXX")
@@ -66,8 +86,9 @@ sha256_ok() {
 
 sha256_of() { sha256sum "$1" | cut -d ' ' -f 1; }
 
-# fetch URL OUT: download URL into OUT. On failure prints the reason, sets
-# fetch_status (the HTTP status, or 000 without a response) and returns 1.
+# fetch URL OUT [quiet404]: download URL into OUT. On failure prints the
+# reason (not for a 404 with quiet404), sets fetch_status (the HTTP status, or
+# 000 without a response) and returns 1.
 fetch() {
   if [ "${GEODATA_INSECURE_LOCALHOST:-}" = 1 ]; then proto='=http,https'; else proto='=https'; fi
   rc=0
@@ -75,8 +96,11 @@ fetch() {
   fetch_status=$(curl -q --silent --show-error --fail --location \
     --proto "$proto" --proto-redir "$proto" \
     --retry 2 --connect-timeout 20 --max-time 900 --max-filesize 268435456 \
-    --output "$2" --write-out '%{http_code}' "$1") || rc=$?
+    --output "$2" --write-out '%{http_code}' "$1" 2>"$work/fetch.err") || rc=$?
   [ "$rc" -eq 0 ] && return 0
+  if [ "$fetch_status" != 404 ] || [ "${3:-}" != quiet404 ]; then
+    cat "$work/fetch.err" >&2
+  fi
   rm -f "$2"
   return 1
 }
@@ -124,6 +148,20 @@ cmd_fetch() {
   entries=$work/entries
   parse_lock "$entries"
 
+  # The mirror keeps the files of a lock under the DB-IP month of that lock.
+  mirror_tag=
+  if [ -n "$mirror" ]; then
+    months=$(cut -d ' ' -f 1 "$entries" | grep -E "$dbip_re" |
+      sed -E 's/^dbip-[a-z]+-lite-([0-9]{4}-[0-9]{2})\.mmdb\.gz$/\1/' | sort -u) || true
+    if [ -z "$months" ]; then
+      log "no DB-IP entry in the lock: the mirror is not used"
+    elif [ "$(printf '%s\n' "$months" | wc -l)" -ne 1 ]; then
+      warn "the DB-IP entries of the lock have different months ($(printf '%s' "$months" | tr '\n' ' ')): the mirror is not used"
+    else
+      mirror_tag=geodata-$months
+    fi
+  fi
+
   failed=0
   while read -r name url sha dest <&3; do
     cached=$cache/sha256/$sha/$name
@@ -135,8 +173,23 @@ cmd_fetch() {
       log "mismatch   $name: the cached copy does not match the lock, downloading it again"
       rm -f "$cached"
     fi
-    log "download   $name"
     part=$work/$sha.part
+    if [ -n "$mirror_tag" ]; then
+      mirror_url=$mirror/$mirror_tag/$name
+      log "download   $name (mirror $mirror_tag)"
+      if fetch "$mirror_url" "$part" quiet404; then
+        if sha256_ok "$sha" "$part"; then
+          mkdir -p "$(dirname "$cached")"
+          mv "$part" "$cached"
+          continue
+        fi
+        warn "$mirror_url does not match the lock (SHA-256 $(sha256_of "$part")): discarded, trying $url"
+        rm -f "$part"
+      elif [ "$fetch_status" != 404 ]; then
+        warn "$mirror_url: download failed (HTTP status $fetch_status), trying $url"
+      fi
+    fi
+    log "download   $name"
     if ! fetch "$url" "$part"; then
       if [ "$fetch_status" = 404 ]; then
         if matches "$name" "$dbip_re"; then

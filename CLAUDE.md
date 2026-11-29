@@ -98,10 +98,18 @@ make check-16k     # ABI arm64-v8a, armeabi-v7a, x86_64 presenti; LOAD a 16 KB s
 make check-paths   # $HOME/nome utente in engine.aar e negli APK: avviso (debug), errore (release o CHECK_PATHS_STRICT=1,
                    #   che esige anche la presenza di engine.aar, app-debug.apk e app-release-unsigned.apk)
                    #   eccezioni esatte e motivate in scripts/check-paths.allow (mai per $HOME)
-make test-scripts  # autotest di check-paths su archivi sintetici (identità finta, es. utente `runner` della CI)
-make ci            # test-scripts, test-geodata, test-engine, engine, check-16k, test-android, apk, apk-release,
-                   #   poi check-paths strict. Stessi passi in locale e in CI (.github/workflows/ci.yml esegue solo questo)
-make lint-workflows  # actionlint v1.7.12 (in .tools/bin) su .github/workflows; non fa parte di make ci
+make test-scripts  # autotest di check-paths (anche UTF-16LE) su archivi sintetici (identità finta, es. utente `runner`
+                   #   della CI) e di check-wrapper (jar alterato o mancante, gradle-wrapper.properties sbagliato)
+make ci            # test-scripts, check-wrapper, test-geodata, geodata, test-engine, engine, check-16k, test-android,
+                   #   apk, apk-release, poi check-paths strict. Stessi passi in locale e in CI (il job `ci` di
+                   #   .github/workflows/ci.yml esegue solo questo; `geodata-mirror`, solo push su main, esegue solo
+                   #   data/fetch-geodata.sh, senza ripristinare cache, e pubblica il mirror con comandi gh scritti
+                   #   nel workflow, ADR-048)
+make check-wrapper # SHA-256 di android/gradle/wrapper/gradle-wrapper.jar e righe distributionUrl/distributionSha256Sum di
+                   #   gradle-wrapper.properties = valori fissati nel Makefile per Gradle 9.6.0 (ADR-053); prerequisito
+                   #   di test-android, apk, apk-release. Aggiornare Gradle = aggiornare GRADLE_VERSION,
+                   #   GRADLE_WRAPPER_SHA256 e GRADLE_DIST_SHA256, verificati su services.gradle.org
+make lint-workflows  # actionlint v1.7.12 con shellcheck v0.11.0 sui blocchi run: (in .tools/bin); non fa parte di make ci
 cd engine && go test -run=^$ -fuzz=FuzzParseConfig -fuzztime=30s ./internal/engine   # fuzzing della config
 cd engine && go test -run='^$' -bench=BenchmarkTCPForward -benchtime=3s ./internal/stack  # throughput TCP in memoria (riferimento in docs/plans/M0.md §P5)
 
@@ -115,15 +123,19 @@ make engine ANDROID_HOME=/opt/android-sdk JAVA17_HOME=/opt/jdk-17
 # Riprodurre in locale le condizioni della CI:
 #   env -u JAVA17_HOME JAVA_HOME_17_X64=<jdk17> ANDROID_HOME=<sdk> make ci
 
-# Dataset (DB-IP Lite country + ASN, Natural Earth 1:50m), solo sulla macchina di sviluppo; la CI non li scarica
-make geodata                       # data/geodata.lock -> cache data/cache/sha256/<sha>/ -> android/app/src/main/assets/geo/
-                                   #   riscarica se manca o lo SHA-256 non coincide; tutto o niente, exit != 0 su mismatch
-make geodata-update MONTH=2026-12  # sposta le righe DB-IP al mese indicato: stampa SHA1 del .mmdb decompresso
-                                   #   (= SHA1SUM della pagina DB-IP) e SHA-256 del .gz, riscrive il lock solo dopo `y`.
-                                   #   DB-IP tiene online solo il mese corrente e il precedente (404 -> geodata-update)
-make test-geodata  # autotest offline di data/fetch-geodata.sh (server locale su 127.0.0.1, file sintetici); in make ci
+# Dataset (DB-IP Lite country + ASN, Natural Earth 1:50m): `make geodata` in sviluppo e dentro `make ci` (ADR-048)
+make geodata                       # data/geodata.lock -> cache data/cache/sha256/<sha>/ -> mirror (release geodata-<mese DB-IP>
+                                   #   del repository; GEODATA_MIRROR=<base https>, vuota = nessun mirror) -> URL del lock
+                                   #   -> android/app/src/main/assets/geo/; SHA-256 del lock verificato per ogni sorgente
+                                   #   (mirror diverso: avviso e sorgente successiva), tutto o niente, exit != 0 su mismatch
+make geodata-update MONTH=2026-12  # (invariato) scarica sempre da DB-IP, mai dal mirror
+make geodata-check                 # controllo mensile (ADR-050): mese DB-IP del lock = mese UTC corrente, HEAD su ogni URL;
+                                   #   in CI .github/workflows/geodata-check.yml il 3 del mese (solo run rosso); non in make ci
+make test-geodata  # autotest offline di fetch-geodata.sh (mirror incluso) e check-geodata-age.sh (GEODATA_TODAY),
+                   #   server locale su 127.0.0.1, file sintetici; in make ci
+# `make ci` (e `make apk` dopo `make geodata`) include i DB negli asset (APK debug ~+10,8 MB, release ~+10,5 MB);
+# senza asset la build locale funziona uguale.
 make lint-scripts  # shellcheck v0.11.0 (SHA-256 fissato, in .tools/bin) su data/*.sh e scripts/*.sh; non fa parte di make ci
-# Dopo `make geodata`, `make apk` include i DB negli asset (APK ~+10,8 MB); senza asset la build funziona uguale.
 # PeeringDB non si usa: l'AUP vieta la ridistribuzione senza approvazione (ADR-031).
 
 # Android (Gradle con JAVA_HOME=$JAVA17_HOME come in CI; moduli con jvmToolchain(17))
@@ -175,6 +187,7 @@ make deps-checksums  # Gradle home vuota in /var/tmp/hopwatch-gradle-home (700, 
 - **`build-logic` e `gradle.properties`**: le proprietà di `android/gradle.properties` non valgono per l'included build; quelle del toolchain sono ripetute in `android/build-logic/gradle.properties`.
 - **`/tmp` è tmpfs** sulla macchina di sviluppo (in P0b la sua RAM non è bastata, exit 137): le cartelle temporanee pesanti stanno su disco in `/var/tmp/hopwatch-*` (`SCRATCH_ROOT`), percorsi senza `$HOME` né nome utente, permessi 700. `ENGINE_STAGE` di default `/var/tmp/hopwatch-build/engine`; ogni worktree in parallelo usa il suo (`ENGINE_STAGE=/var/tmp/hopwatch-build-<passo>/engine`). I worktree in parallelo condividono la normale Gradle home dell'utente (i lock li gestisce Gradle); una Gradle home vuota (≈ 1,4 GB) serve solo per i checksum, con `make deps-checksums`: una alla volta, cancellata subito dopo.
 - **gomobile**: supporta solo tipi semplici. Per gli eventi passare `[]byte` (protobuf o JSON) a batch, non struct o slice.
+- **Lock di DB-IP a fine mese** (ADR-048, ADR-050): DB-IP tiene online solo il mese corrente e il precedente. Il 3 di ogni mese `geodata-check.yml` fallisce finché il lock non passa al mese nuovo (`make geodata-update MONTH=AAAA-MM`, con il confronto dello SHA1); dopo la fine del mese seguente la CI con la cache vuota scarica solo dal mirror `geodata-<mese>`. Un workflow pianificato di un repository pubblico si disattiva dopo 60 giorni senza attività: riattivarlo dalla scheda Actions.
 
 ---
 

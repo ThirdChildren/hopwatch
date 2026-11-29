@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# HopWatch build entry points. CI runs these targets and nothing else
-# (ADR-016). Every path and version below can be overridden on the command
-# line, e.g. `make engine ANDROID_HOME=/opt/android-sdk JAVA17_HOME=/opt/jdk17`.
+# HopWatch build entry points. The ci job of CI runs `make ci` and nothing else
+# (ADR-016); the geodata-mirror and geodata-check jobs run one script of data/
+# each (ADR-048, ADR-050). Every path and version below can be overridden on
+# the command line, e.g.
+# `make engine ANDROID_HOME=/opt/android-sdk JAVA17_HOME=/opt/jdk17`.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -85,6 +87,22 @@ ADB         ?= $(ANDROID_HOME)/platform-tools/adb
 GRADLEW      = cd "$(ANDROID_DIR)" && JAVA_HOME="$(JAVA17_HOME)" ANDROID_HOME="$(ANDROID_HOME)" \
                ./gradlew --console=plain
 GRADLE_FLAGS ?=
+
+# The wrapper jar runs before Gradle verifies anything: check-wrapper compares
+# it with the SHA-256 published by Gradle for GRADLE_VERSION (ADR-053),
+# https://services.gradle.org/distributions/gradle-9.6.0-wrapper.jar.sha256
+# (checked on 2026-11-29). It also requires gradle-wrapper.properties to name
+# exactly the official distribution URL and its SHA-256, from
+# https://services.gradle.org/distributions/gradle-9.6.0-bin.zip.sha256
+# (checked on 2026-11-29), each on a single line. Updating Gradle means
+# updating all three values here, after checking them on the Gradle site.
+GRADLE_VERSION        := 9.6.0
+GRADLE_WRAPPER_SHA256 := 497c8c2a7e5031f6aa847f88104aa80a93532ec32ee17bdb8d1d2f67a194a9c7
+GRADLE_DIST_SHA256    := bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01
+GRADLE_DIST_URL_LINE  := distributionUrl=https\://services.gradle.org/distributions/gradle-$(GRADLE_VERSION)-bin.zip
+GRADLE_DIST_SHA_LINE  := distributionSha256Sum=$(GRADLE_DIST_SHA256)
+GRADLE_WRAPPER_JAR    := $(ANDROID_DIR)/gradle/wrapper/gradle-wrapper.jar
+GRADLE_WRAPPER_PROPS  := $(ANDROID_DIR)/gradle/wrapper/gradle-wrapper.properties
 
 # Artifacts scanned by check-paths: missing ones are skipped, except with
 # CHECK_PATHS_STRICT=1 (make ci), where every one of them must exist.
@@ -197,16 +215,16 @@ check-16k: check-ndk ## Verify ABIs in engine.aar; 64-bit .so must have 16 KB al
 	echo "check-16k: OK"
 
 .PHONY: test-android
-test-android: check-jdk17 check-aar ## Kotlin unit tests, Android lint and ktlint
+test-android: check-jdk17 check-aar check-wrapper ## Kotlin unit tests, Android lint and ktlint
 	$(GRADLEW) $(GRADLE_FLAGS) testDebugUnitTest lint ktlintCheck
 
 .PHONY: apk
-apk: engine ## Build the engine, then the debug APK (android/app/build/outputs/apk/debug/)
+apk: engine check-wrapper ## Build the engine, then the debug APK (android/app/build/outputs/apk/debug/)
 	$(GRADLEW) $(GRADLE_FLAGS) :app:assembleDebug
 	@echo "apk: $(APK_DEBUG)"
 
 .PHONY: apk-release
-apk-release: engine ## Build the engine, then the unsigned release APK (no signingConfig, minify off; ADR-023)
+apk-release: engine check-wrapper ## Build the engine, then the unsigned release APK (no signingConfig, minify off; ADR-023)
 	$(GRADLEW) $(GRADLE_FLAGS) :app:assembleRelease
 	@test -f "$(APK_RELEASE)" || { echo "apk-release: $(APK_RELEASE) not found" >&2; exit 1; }
 	@# AGP names the output *-unsigned.apk only without a signingConfig; also
@@ -251,12 +269,62 @@ install: ## Install the debug APK with adb (set ANDROID_SERIAL to pick a device)
 check-paths: ## Scan engine.aar and APKs for $$HOME / user name (warning for debug, error for release)
 	"$(ROOT)/scripts/check-paths.sh" $(if $(filter 1,$(CHECK_PATHS_STRICT)),--strict) $(PATH_CHECK_ARTIFACTS)
 
+.PHONY: check-wrapper
+check-wrapper: ## Verify android/gradle/wrapper/gradle-wrapper.jar against the SHA-256 pinned here (ADR-053)
+	@test -f "$(GRADLE_WRAPPER_JAR)" || { echo "check-wrapper: $(GRADLE_WRAPPER_JAR) not found" >&2; exit 1; }
+	@if ! echo "$(GRADLE_WRAPPER_SHA256)  $(GRADLE_WRAPPER_JAR)" | sha256sum -c --status --strict -; then \
+	  echo "check-wrapper: $(GRADLE_WRAPPER_JAR) has SHA-256 $$(sha256sum "$(GRADLE_WRAPPER_JAR)" | cut -d ' ' -f 1)," >&2; \
+	  echo "expected $(GRADLE_WRAPPER_SHA256) (Gradle $(GRADLE_VERSION)): do not run ./gradlew (ADR-053)" >&2; \
+	  exit 1; \
+	fi
+	@# Whole lines, one of each: java.util.Properties keeps the last of
+	@# duplicated keys, so a second distributionUrl= line would win.
+	@props="$(GRADLE_WRAPPER_PROPS)"; \
+	test -f "$$props" || { echo "check-wrapper: $$props not found" >&2; exit 1; }; \
+	if [ "$$(grep -c '^[[:space:]]*distributionUrl[[:space:]]*[=:]' "$$props")" != 1 ] || \
+	   [ "$$(grep -c '^[[:space:]]*distributionSha256Sum[[:space:]]*[=:]' "$$props")" != 1 ] || \
+	   ! grep -q -x -F -e '$(GRADLE_DIST_URL_LINE)' "$$props" || \
+	   ! grep -q -x -F -e '$(GRADLE_DIST_SHA_LINE)' "$$props"; then \
+	  echo "check-wrapper: $$props must contain exactly these lines, once each:" >&2; \
+	  echo "  $(GRADLE_DIST_URL_LINE)" >&2; \
+	  echo "  $(GRADLE_DIST_SHA_LINE)" >&2; \
+	  echo "update GRADLE_VERSION, GRADLE_WRAPPER_SHA256 and GRADLE_DIST_SHA256 together with the wrapper (ADR-053)" >&2; \
+	  exit 1; \
+	fi
+	@echo "check-wrapper: OK (gradle-wrapper.jar and distribution of Gradle $(GRADLE_VERSION))"
+
 .PHONY: test-scripts
-test-scripts: ## Self-test of scripts/check-paths.sh on synthetic archives
+test-scripts: ## Self-tests of scripts/check-paths.sh (synthetic archives) and of check-wrapper (altered jar)
 	"$(ROOT)/scripts/test-check-paths.sh"
+	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
+	cp "$(GRADLE_WRAPPER_JAR)" "$$tmp/gradle-wrapper.jar"; printf '\0' >>"$$tmp/gradle-wrapper.jar"; \
+	if $(MAKE) --no-print-directory check-wrapper GRADLE_WRAPPER_JAR="$$tmp/gradle-wrapper.jar" >"$$tmp/out" 2>&1; then \
+	  echo "test-scripts: check-wrapper accepted an altered gradle-wrapper.jar" >&2; exit 1; \
+	fi; \
+	grep -q -F 'do not run ./gradlew' "$$tmp/out" || { cat "$$tmp/out" >&2; echo "test-scripts: unexpected check-wrapper output" >&2; exit 1; }; \
+	if $(MAKE) --no-print-directory check-wrapper GRADLE_WRAPPER_JAR="$$tmp/missing.jar" >/dev/null 2>&1; then \
+	  echo "test-scripts: check-wrapper accepted a missing gradle-wrapper.jar" >&2; exit 1; \
+	fi; \
+	bad_props() { \
+	  if $(MAKE) --no-print-directory check-wrapper GRADLE_WRAPPER_PROPS="$$tmp/gradle-wrapper.properties" >"$$tmp/out" 2>&1; then \
+	    echo "test-scripts: check-wrapper accepted $$1" >&2; exit 1; \
+	  fi; \
+	  grep -q -F 'must contain exactly these lines' "$$tmp/out" || { cat "$$tmp/out" >&2; echo "test-scripts: unexpected check-wrapper output for $$1" >&2; exit 1; }; \
+	}; \
+	sed 's/gradle-$(GRADLE_VERSION)-bin/gradle-0.0-bin/' "$(GRADLE_WRAPPER_PROPS)" >"$$tmp/gradle-wrapper.properties"; \
+	bad_props "a wrapper for another Gradle version"; \
+	sed 's#services\.gradle\.org/distributions/#example.org/services.gradle.org/distributions/#' "$(GRADLE_WRAPPER_PROPS)" >"$$tmp/gradle-wrapper.properties"; \
+	bad_props "another host serving the same file name"; \
+	sed 's/^distributionSha256Sum=.*/distributionSha256Sum=0000000000000000000000000000000000000000000000000000000000000000/' "$(GRADLE_WRAPPER_PROPS)" >"$$tmp/gradle-wrapper.properties"; \
+	bad_props "a wrong distributionSha256Sum"; \
+	grep -v '^distributionSha256Sum=' "$(GRADLE_WRAPPER_PROPS)" >"$$tmp/gradle-wrapper.properties"; \
+	bad_props "no distributionSha256Sum"; \
+	{ cat "$(GRADLE_WRAPPER_PROPS)"; echo 'distributionUrl=https\://example.org/gradle-$(GRADLE_VERSION)-bin.zip'; } >"$$tmp/gradle-wrapper.properties"; \
+	bad_props "a second distributionUrl line"; \
+	echo "test-scripts: check-wrapper rejects an altered or missing jar and 5 wrong gradle-wrapper.properties"
 
 .PHONY: geodata
-geodata: ## Download the datasets pinned in data/geodata.lock, verify SHA-256, install into the app assets
+geodata: ## Install the datasets of data/geodata.lock into the app assets (cache, mirror, origin; SHA-256 verified)
 	"$(ROOT)/data/fetch-geodata.sh"
 
 .PHONY: geodata-update
@@ -264,12 +332,17 @@ geodata-update: ## Move the DB-IP entries of data/geodata.lock to MONTH=YYYY-MM 
 	@test -n "$(MONTH)" || { echo "usage: make geodata-update MONTH=YYYY-MM" >&2; exit 2; }
 	"$(ROOT)/data/fetch-geodata.sh" update "$(MONTH)"
 
+.PHONY: geodata-check
+geodata-check: ## Monthly check of data/geodata.lock: DB-IP month = current month, HEAD on every URL (ADR-050)
+	"$(ROOT)/data/check-geodata-age.sh"
+
 .PHONY: test-geodata
-test-geodata: ## Offline self-test of data/fetch-geodata.sh (local HTTP server, synthetic files)
+test-geodata: ## Offline self-test of data/fetch-geodata.sh and data/check-geodata-age.sh (local HTTP server)
 	"$(ROOT)/data/test-fetch.sh"
 
-.PHONY: lint-scripts
-lint-scripts: ## shellcheck on data/*.sh and scripts/*.sh (pinned, installed into .tools/bin)
+# Pinned shellcheck in .tools/bin, shared by lint-scripts and lint-workflows.
+.PHONY: shellcheck-tool
+shellcheck-tool:
 	@if ! "$(TOOLS_BIN)/shellcheck" --version 2>/dev/null | grep -q -x -F 'version: $(SHELLCHECK_VERSION:v%=%)'; then \
 	  tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
 	  curl -q -fsSL --proto =https --proto-redir =https -o "$$tmp/shellcheck.tar.xz" \
@@ -278,20 +351,27 @@ lint-scripts: ## shellcheck on data/*.sh and scripts/*.sh (pinned, installed int
 	  tar -xJf "$$tmp/shellcheck.tar.xz" -C "$$tmp"; \
 	  mkdir -p "$(TOOLS_BIN)"; install -m 755 "$$tmp/shellcheck-$(SHELLCHECK_VERSION)/shellcheck" "$(TOOLS_BIN)/shellcheck"; \
 	fi
+
+.PHONY: lint-scripts
+lint-scripts: shellcheck-tool ## shellcheck on data/*.sh and scripts/*.sh (pinned, installed into .tools/bin)
 	"$(TOOLS_BIN)/shellcheck" $(SHELL_SCRIPTS)
 
+# actionlint runs the pinned shellcheck on every `run:` block, so the inline
+# publishing step of the geodata-mirror job is linted too (M1 §P11).
 .PHONY: lint-workflows
-lint-workflows: ## Lint .github/workflows with actionlint (pinned, installed into .tools/bin)
+lint-workflows: shellcheck-tool ## actionlint on .github/workflows, with shellcheck on run: blocks (pinned, in .tools/bin)
 	@if ! "$(TOOLS_BIN)/actionlint" -version 2>/dev/null | head -n 1 | grep -q -x -F '$(ACTIONLINT_VERSION)'; then \
 	  GOBIN="$(TOOLS_BIN)" $(GO) install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION); \
 	fi
-	cd "$(ROOT)" && "$(TOOLS_BIN)/actionlint"
+	cd "$(ROOT)" && "$(TOOLS_BIN)/actionlint" -shellcheck="$(TOOLS_BIN)/shellcheck"
 
 # Same steps locally and in CI (ADR-016, ADR-020). check-paths runs last, in
 # strict mode, over engine.aar and both APKs.
-# test-geodata is offline (local server, synthetic files): CI never downloads
-# the datasets and the build does not need them.
-CI_STEPS := test-scripts test-geodata test-engine engine check-16k test-android apk apk-release
+# check-wrapper runs before anything starts ./gradlew. test-geodata is offline
+# (local server, synthetic files); geodata then installs the real datasets
+# (cache, mirror, DB-IP; SHA-256 of the lock), so that both APKs ship them
+# (ADR-048). It runs early: an expired lock fails in seconds, not after the build.
+CI_STEPS := test-scripts check-wrapper test-geodata geodata test-engine engine check-16k test-android apk apk-release
 
 .PHONY: ci
 ci: ## Everything CI runs; path leaks are errors here
