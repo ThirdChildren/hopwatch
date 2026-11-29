@@ -82,7 +82,8 @@ Nessun contatore di pacchetti (il forwarder lavora sugli stream, ADR-040). Per l
 | uid | INT? | UID attribuito |
 | uidSrc | TEXT | `owner` (da `OwnerUID`, solo UID di app), `correlated` (primo flusso verso un IP della risposta entro 30 s, ADR-039), `none` |
 | via | TEXT | `fake` (DNS fittizio) o `passive` (risposta osservata su un flusso UDP/53) |
-| upstream | TEXT? | con `via = fake`: `dot`, `network`, `fallback` (ADR-051); `null` per `passive` o per un SERVFAIL del motore |
+| upstream | TEXT? | con `via = fake`: `dot`, `network`, `fallback` (ADR-051); `null` per `passive` o per una risposta del motore |
+| origin | TEXT | `resolver` (risposta di un resolver, anche un `NXDOMAIN` del filtro di Quad9), `engine` (costruita dal motore per un errore), `block` (blocco di HopWatch, M5; mai in M1) — ADR-051 |
 | latencyMs | INT? | |
 
 Indici: `(ts)`, `(qname)`.

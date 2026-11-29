@@ -91,7 +91,7 @@ Dal piano `docs/plans/M1.md` §3; diventano righe della tabella sotto quando ent
 
 Nessun componente nuovo per il DoT (ADR-051): `crypto/tls` e `crypto/x509` sono della libreria standard di Go.
 
-**Servizi esterni raggiunti dall'app** (solo per conto delle altre app, regola d'oro 1): il resolver DoT scelto dall'utente per inoltrare le query DNS (ADR-051), default **Quad9** (`dns.quad9.net`, https://quad9.net), alternativa **Cloudflare** (`one.one.one.one`, https://1.1.1.1) o uno personalizzato; con "DNS della rete" i DNS della rete sottostante. Nessun altro servizio.
+**Servizi esterni raggiunti dall'app** (solo per conto delle altre app, regola d'oro 1): il resolver DoT scelto dall'utente per inoltrare le query DNS (ADR-051), default **Quad9** (`dns.quad9.net`, https://quad9.net, con il filtro dei domini malevoli), alternative **Quad9 senza filtro** (`dns10.quad9.net`) e **Cloudflare** (`one.one.one.one`, https://1.1.1.1) o uno personalizzato; con "DNS della rete" i DNS della rete sottostante. Nessun altro servizio.
 
 ## Componenti software (verificato in P8, 2026-11-28)
 

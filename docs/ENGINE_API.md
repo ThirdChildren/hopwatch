@@ -102,7 +102,7 @@ Stringa vuota, `{}` e `null` equivalgono alla configurazione di default; una chi
   "flowUpdateIntervalMs": 5000 }
 ```
 
-Preset di Kotlin per `dotServer` (ADR-051, verificati il 2026-11-29): Quad9 `dns.quad9.net` (9.9.9.9, 149.112.112.112, 2620:fe::fe, 2620:fe::9, default) e Cloudflare `one.one.one.one` (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001). Chiavi previste più avanti: `probes` (M2/M3), WireGuard con la sua funzione (M5).
+Preset di Kotlin per `dotServer` (ADR-051, verificati il 2026-11-29): Quad9 `dns.quad9.net` (9.9.9.9, 149.112.112.112, 2620:fe::fe, 2620:fe::9, default; filtra i domini malevoli rispondendo `NXDOMAIN`), Quad9 senza filtro `dns10.quad9.net` (9.9.9.10, 149.112.112.10, 2620:fe::10, 2620:fe::fe:10) e Cloudflare `one.one.one.one` (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001). Chiavi previste più avanti: `probes` (M2/M3), WireGuard con la sua funzione (M5).
 
 ## `Stats()` in `api.2`
 
@@ -149,7 +149,7 @@ Array JSON di oggetti con un campo `t` (tipo). Tutti i timestamp sono in **ms ep
  {"t":"flow_open","id":1843,"ts":1764150031000,"proto":6,"src":"[fd00:6877::1]:40122","dst":"[2001:db8::1]:443","uid":10234,"domainSrc":"none"},
  {"t":"flow_close","id":1843,"ts":1764150031001,"up":0,"down":0,"reason":"dial_failed","err":"unreachable"},
  {"t":"dns","ts":1764150000001,"qname":"example.org","qtype":"A","rcode":0,
-  "answers":["203.0.113.53"],"ttl":60,"uid":-1,"via":"fake","upstream":"dot","ms":12},
+  "answers":["203.0.113.53"],"ttl":60,"uid":-1,"via":"fake","upstream":"dot","origin":"resolver","ms":12},
  {"t":"dns_upstream","ts":1764150000500,"state":"failing","err":"tls_verify"},
  {"t":"events_dropped","ts":1764150040000,"n":42},
  {"t":"engine_error","ts":1764150200000,"code":"tun_read","fatal":true,"msg":"..."}
@@ -162,7 +162,7 @@ Array JSON di oggetti con un campo `t` (tipo). Tutti i timestamp sono in **ms ep
 - `domainSrc`: `sni` | `http` | `dns` | `none` (`quic` in M2). Priorità `sni` > `http` > `dns`. Con ECH (`ech: true`) lo SNI esterno non diventa il nome: si usa la cache DNS.
 - `reason`: `fin` | `rst` | `idle` | `network_change` | `stop` | `error` | `dial_failed` (con `err` = una classe di `dialErrorsBy` o `protect`). Kotlin aggiunge `lost` per i flussi rimasti aperti di una sessione finita male.
 - `geo.acc`: `country` | `none` in M1 (`city` da M2, usata dalla mappa).
-- **`dns`**: una per risposta (fittizia o passiva), al massimo 16 elementi in `answers`. `via`: `fake` (query al DNS fittizio, di solito da `netd`) o `passive` (risposta osservata su un flusso UDP/53 di un'app verso un altro server; c'è anche `flowId`). `upstream` (solo con `via: "fake"`): `dot`, `network` (modo in chiaro) o `fallback` (in chiaro dopo un errore DoT); `rcode` 2 senza `upstream` = SERVFAIL costruito dal motore. `uid` è il risultato di `OwnerUID` sul 5-tupla della query: affidabile solo se è un UID di app (≥ 10000, ADR-039 punto 6). `ms`: latenza della risposta.
+- **`dns`**: una per risposta (fittizia o passiva), al massimo 16 elementi in `answers`. `via`: `fake` (query al DNS fittizio, di solito da `netd`) o `passive` (risposta osservata su un flusso UDP/53 di un'app verso un altro server; c'è anche `flowId`). `upstream` (solo con `via: "fake"` e `origin: "resolver"`): `dot`, `network` (modo in chiaro) o `fallback` (in chiaro dopo un errore DoT). `origin` (sempre presente, ADR-051): `resolver` (risposta di un resolver, inoltrata o osservata), `engine` (costruita dal motore per un errore, es. SERVFAIL) o `block` (riservato a un blocco deciso da HopWatch, M5; mai prodotto in M1): un `NXDOMAIN` del resolver, anche un blocco del filtro di Quad9, ha sempre `origin: "resolver"`. `uid` è il risultato di `OwnerUID` sul 5-tupla della query: affidabile solo se è un UID di app (≥ 10000, ADR-039 punto 6). `ms`: latenza della risposta.
 - **`dns_upstream`**: emesso solo quando `dotState` cambia, mai per singola query. `state`: come `dotState`; `err` (con `failing`): `tls_verify` (certificato non valido o nome diverso), `tls_handshake`, `timeout`, `refused`, `unreachable`, `permission`, `protect`, `other`. Nessun IP né nome.
 - **`events_dropped`**: la coda nel motore tiene al massimo 8192 eventi in attesa (update fusi per `id`); oltre, gli eventi nuovi si scartano, si contano in `eventsDropped` e il payload successivo contiene `events_dropped` con il numero. L'emissione non blocca mai il percorso dei pacchetti.
 - **`engine_error.code`**: `tun_read` | `tun_write` | `panic` | `protect` | `stack`. Con `fatal: true` Kotlin ferma la VPN e notifica l'utente; con `false` il motore continua (ad esempio il panic di un singolo flusso). `msg` non contiene IP, domini o nomi di app.
