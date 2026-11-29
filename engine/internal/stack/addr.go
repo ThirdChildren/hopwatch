@@ -22,3 +22,8 @@ func toAddr(a tcpip.Address) netip.Addr {
 func destination(id stack.TransportEndpointID) netip.AddrPort {
 	return netip.AddrPortFrom(toAddr(id.LocalAddress), id.LocalPort)
 }
+
+// source returns the app side of a forwarded flow, as seen on the TUN.
+func source(id stack.TransportEndpointID) netip.AddrPort {
+	return netip.AddrPortFrom(toAddr(id.RemoteAddress), id.RemotePort)
+}

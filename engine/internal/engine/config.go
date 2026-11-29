@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
+	"slices"
 	"strings"
 )
 
-// Configuration limits. They are part of the api.1 contract and are
+// Configuration limits. They are part of the api.2 contract and are
 // documented in docs/ENGINE_API.md.
 const (
 	// MinMTU is the IPv6 minimum link MTU (RFC 8200).
@@ -25,6 +27,17 @@ const (
 	MinBatchIntervalMs = 50
 	MaxBatchIntervalMs = 10_000
 
+	// MinFlowUpdateIntervalMs and MaxFlowUpdateIntervalMs bound the period
+	// of the flow_update events.
+	MinFlowUpdateIntervalMs = 1000
+	MaxFlowUpdateIntervalMs = 60_000
+
+	// MaxDNSServers bounds dnsServers.
+	MaxDNSServers = 8
+	// maxZoneLen bounds the %zone of an IPv6 DNS server (an interface name
+	// or a numeric scope).
+	maxZoneLen = 64
+
 	// maxConfigBytes bounds the configJSON accepted by ParseConfig.
 	maxConfigBytes = 64 << 10
 )
@@ -34,6 +47,8 @@ const (
 	DefaultMTU             = 1500
 	DefaultLogLevel        = "warn"
 	DefaultBatchIntervalMs = 500
+	// DefaultFlowUpdateIntervalMs matches flow.DefaultUpdateInterval.
+	DefaultFlowUpdateIntervalMs = 5000
 )
 
 // ErrInvalidConfig is wrapped by every validation error returned by
@@ -50,9 +65,9 @@ var logLevels = map[string]slog.Level{
 
 // Config is the engine configuration decoded from configJSON.
 //
-// Only the keys used by api.1 are decoded; unknown keys are ignored so that
-// the app can send keys meant for later API levels without breaking older
-// engines.
+// Only the keys of api.2 known to this engine are decoded; unknown keys are
+// ignored so that the app can send keys meant for later steps or API
+// levels (dnsUpstream, dotServer and dnsFallback arrive in M1-P5c).
 type Config struct {
 	// MTU of the TUN interface, in bytes. Range [MinMTU, MaxMTU].
 	MTU int `json:"mtu"`
@@ -61,15 +76,35 @@ type Config struct {
 	// BatchIntervalMs is the maximum delay before queued events are
 	// delivered to the EventSink. Range [MinBatchIntervalMs, MaxBatchIntervalMs].
 	BatchIntervalMs int `json:"batchIntervalMs"`
+	// FakeDNS is the IPv4 literal of the fake DNS server announced with
+	// addDnsServer, or "" (interception off, ADR-039). Used from M1-P5a.
+	FakeDNS string `json:"fakeDns"`
+	// DNSServers are the DNS servers of the underlying network: up to
+	// MaxDNSServers IP literals (IPv6 with an optional %zone), port 53
+	// implied. Used from M1-P5a; changed with UpdateConfig.
+	DNSServers []string `json:"dnsServers"`
+	// FlowUpdateIntervalMs is the minimum period of the flow_update events
+	// of a flow. Range [MinFlowUpdateIntervalMs, MaxFlowUpdateIntervalMs];
+	// changed with UpdateConfig.
+	FlowUpdateIntervalMs int `json:"flowUpdateIntervalMs"`
 }
 
 // DefaultConfig returns the configuration used when configJSON is empty.
 func DefaultConfig() Config {
 	return Config{
-		MTU:             DefaultMTU,
-		LogLevel:        DefaultLogLevel,
-		BatchIntervalMs: DefaultBatchIntervalMs,
+		MTU:                  DefaultMTU,
+		LogLevel:             DefaultLogLevel,
+		BatchIntervalMs:      DefaultBatchIntervalMs,
+		FlowUpdateIntervalMs: DefaultFlowUpdateIntervalMs,
 	}
+}
+
+// Equal reports whether c and o hold the same values (Config has a slice,
+// so it is not comparable with ==). A nil and an empty DNSServers are equal.
+func (c Config) Equal(o Config) bool {
+	return c.MTU == o.MTU && c.LogLevel == o.LogLevel && c.BatchIntervalMs == o.BatchIntervalMs &&
+		c.FakeDNS == o.FakeDNS && slices.Equal(c.DNSServers, o.DNSServers) &&
+		c.FlowUpdateIntervalMs == o.FlowUpdateIntervalMs
 }
 
 // ParseConfig decodes and validates configJSON. Missing keys take their
@@ -95,6 +130,42 @@ func ParseConfig(configJSON string) (Config, error) {
 	return cfg, nil
 }
 
+// configUpdate holds the keys accepted by UpdateConfig. A missing key, or
+// a key set to null, keeps the current value.
+type configUpdate struct {
+	DNSServers           *[]string `json:"dnsServers"`
+	FlowUpdateIntervalMs *int      `json:"flowUpdateIntervalMs"`
+}
+
+// ApplyUpdate decodes configJSON as an UpdateConfig request and returns c
+// with the accepted keys (dnsServers, flowUpdateIntervalMs) applied; other
+// keys are ignored. On any error c is returned unchanged with an error
+// wrapping ErrInvalidConfig. dnsUpstream, dotServer and dnsFallback are
+// accepted from M1-P5c; until then they are ignored like unknown keys.
+func (c Config) ApplyUpdate(configJSON string) (Config, error) {
+	if len(configJSON) > maxConfigBytes {
+		return c, fmt.Errorf("%w: larger than %d bytes", ErrInvalidConfig, maxConfigBytes)
+	}
+	if strings.TrimSpace(configJSON) == "" {
+		return c, nil
+	}
+	var u configUpdate
+	if err := json.Unmarshal([]byte(configJSON), &u); err != nil {
+		return c, fmt.Errorf("%w: %s", ErrInvalidConfig, describeJSONError(err))
+	}
+	next := c
+	if u.DNSServers != nil {
+		next.DNSServers = slices.Clone(*u.DNSServers)
+	}
+	if u.FlowUpdateIntervalMs != nil {
+		next.FlowUpdateIntervalMs = *u.FlowUpdateIntervalMs
+	}
+	if err := next.Validate(); err != nil {
+		return c, err
+	}
+	return next, nil
+}
+
 // Validate checks that every field is within its documented range.
 func (c Config) Validate() error {
 	if c.MTU < MinMTU || c.MTU > MaxMTU {
@@ -107,7 +178,51 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%w: batchIntervalMs %d outside [%d, %d]",
 			ErrInvalidConfig, c.BatchIntervalMs, MinBatchIntervalMs, MaxBatchIntervalMs)
 	}
+	if c.FlowUpdateIntervalMs < MinFlowUpdateIntervalMs || c.FlowUpdateIntervalMs > MaxFlowUpdateIntervalMs {
+		return fmt.Errorf("%w: flowUpdateIntervalMs %d outside [%d, %d]",
+			ErrInvalidConfig, c.FlowUpdateIntervalMs, MinFlowUpdateIntervalMs, MaxFlowUpdateIntervalMs)
+	}
+	if c.FakeDNS != "" {
+		if _, err := ParseFakeDNS(c.FakeDNS); err != nil {
+			return err
+		}
+	}
+	if len(c.DNSServers) > MaxDNSServers {
+		return fmt.Errorf("%w: dnsServers has more than %d entries", ErrInvalidConfig, MaxDNSServers)
+	}
+	for i, s := range c.DNSServers {
+		if _, err := ParseDNSServer(s); err != nil {
+			return fmt.Errorf("dnsServers[%d]: %w", i, err)
+		}
+	}
 	return nil
+}
+
+// ParseFakeDNS parses the fakeDns value: a unicast IPv4 literal. Error
+// messages do not echo the value.
+func ParseFakeDNS(s string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(s)
+	if err != nil || !a.Is4() || !a.IsGlobalUnicast() {
+		return netip.Addr{}, fmt.Errorf("%w: fakeDns must be a unicast IPv4 literal", ErrInvalidConfig)
+	}
+	return a, nil
+}
+
+// ParseDNSServer parses one dnsServers entry: an IP literal, IPv6 with an
+// optional %zone. Unspecified, multicast and broadcast addresses are
+// rejected. Error messages do not echo the value.
+func ParseDNSServer(s string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("%w: dnsServers entries must be IP literals", ErrInvalidConfig)
+	}
+	if len(a.Zone()) > maxZoneLen || a.Is4In6() && a.Zone() != "" {
+		return netip.Addr{}, fmt.Errorf("%w: invalid zone in a dnsServers entry", ErrInvalidConfig)
+	}
+	if a.IsUnspecified() || a.IsMulticast() || a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		return netip.Addr{}, fmt.Errorf("%w: dnsServers entries must be unicast addresses", ErrInvalidConfig)
+	}
+	return a, nil
 }
 
 // SlogLevel returns the slog level matching LogLevel. It assumes a validated

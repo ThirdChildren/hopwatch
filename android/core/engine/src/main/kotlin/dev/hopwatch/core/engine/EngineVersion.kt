@@ -15,7 +15,7 @@ public data class EngineVersion(
 
     public companion object {
         /** API level implemented by this app. Bump together with docs/ENGINE_API.md. */
-        public const val SUPPORTED_API_LEVEL: Int = 1
+        public const val SUPPORTED_API_LEVEL: Int = 2
 
         private val PATTERN = Regex("""^engine/(\d{1,9})\.(\d{1,9})\.(\d{1,9})\+api\.(\d{1,9})$""")
 

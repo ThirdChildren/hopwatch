@@ -9,12 +9,15 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/waiter"
+
+	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 )
 
 // tcpFlow is a forwarded TCP connection: the app side is a gVisor endpoint,
@@ -25,6 +28,7 @@ type tcpFlow struct {
 	ep  tcpip.Endpoint
 	app *gonet.TCPConn
 	up  net.Conn
+	rec *flow.Record
 
 	// lastActive is the monotonic time (Stack.now) of the last payload
 	// byte in either direction.
@@ -32,11 +36,16 @@ type tcpFlow struct {
 
 	mu     sync.Mutex
 	closed bool
+	// reason is why the flow was aborted (first cause wins); empty if both
+	// directions ended with a FIN.
+	reason flow.Reason
 }
 
 // handleTCP runs on a goroutine started by the gVisor forwarder for every
 // new SYN. Dial-first (ADR-012): the upstream connection is opened before
-// the handshake with the app; if it fails the app gets a RST at once.
+// the handshake with the app; if it fails the app gets a RST at once. The
+// owner UID is resolved in parallel with the dial and awaited before the
+// handshake or the RST, while the app socket still exists (ADR-041).
 func (st *Stack) handleTCP(r *tcp.ForwarderRequest) {
 	gen, ok := st.enter()
 	if !ok {
@@ -52,30 +61,38 @@ func (st *Stack) handleTCP(r *tcp.ForwarderRequest) {
 	}()
 	defer st.recoverFlow("tcp", nil)
 
-	dst := destination(r.ID())
+	id := r.ID()
+	open := flow.Open{Proto: flow.ProtoTCP, Src: source(id), Dst: destination(id), Start: st.cfg.Flows.Now()}
+	uid := st.lookupUID(open)
 	ctx, cancel := context.WithTimeout(gen, st.cfg.TCPDialTimeout)
-	up, err := st.cfg.Dialer.DialTCP(ctx, dst)
+	up, err := st.cfg.Dialer.DialTCP(ctx, open.Dst)
 	cancel()
+	open.UID = uid.wait()
 	if err != nil {
-		st.countDialError(dst, err)
-		st.log.Debug("tcp dial failed", "dst", dst, "err", err)
+		st.countDialError(open.Dst, err)
+		st.log.Debug("tcp dial failed", "dst", open.Dst, "err", err)
+		st.reportDialFailure(gen, open, err)
 		return // deferred Complete(true): RST to the app
 	}
 
+	// flow_open goes out before the handshake completes, so it precedes
+	// every byte of the flow (ADR-063).
+	rec := st.cfg.Flows.Open(open)
 	var wq waiter.Queue
 	ep, terr := r.CreateEndpoint(&wq)
 	if terr != nil {
 		_ = up.Close()
-		st.log.Debug("tcp handshake with app failed", "dst", dst, "err", terr)
+		st.log.Debug("tcp handshake with app failed", "dst", open.Dst, "err", terr)
+		rec.Close(flow.ReasonError, "")
 		return
 	}
 	r.Complete(false)
 	completed = true
 
-	f := &tcpFlow{st: st, gen: gen, ep: ep, app: gonet.NewTCPConn(&wq, ep), up: up}
+	f := &tcpFlow{st: st, gen: gen, ep: ep, app: gonet.NewTCPConn(&wq, ep), up: up, rec: rec}
 	f.lastActive.Store(st.now())
 	if !st.addFlow(f) {
-		f.abort()
+		f.abort(genReason(gen))
 		f.finish()
 		return
 	}
@@ -93,17 +110,18 @@ func (st *Stack) handleTCP(r *tcp.ForwarderRequest) {
 	go func() {
 		defer st.wg.Done()
 		defer close(downDone)
-		defer st.recoverFlow("tcp", f.abort)
-		f.copy(f.app, f.up, &st.cnt.BytesDown)
+		defer st.recoverFlow("tcp", func() { f.abort(flow.ReasonError) })
+		f.copy(f.app, f.up, &st.cnt.BytesDown, f.rec.AddDown)
 	}()
-	f.copy(f.up, f.app, &st.cnt.BytesUp)
+	f.copy(f.up, f.app, &st.cnt.BytesUp, f.rec.AddUp)
 	// A half-closed flow stays open until the other direction ends too.
 	<-downDone
 }
 
 // copy moves data from src to dst. On EOF it propagates the half-close; on
-// any other error it aborts the flow (RST to both sides).
-func (f *tcpFlow) copy(dst, src net.Conn, counter *atomic.Int64) {
+// any other error it aborts the flow (RST to both sides). Every chunk is
+// counted in the stack total and, through count, in the flow record.
+func (f *tcpFlow) copy(dst, src net.Conn, total *atomic.Int64, count func(int)) {
 	bp := getBuf()
 	defer putBuf(bp)
 	buf := *bp
@@ -112,20 +130,38 @@ func (f *tcpFlow) copy(dst, src net.Conn, counter *atomic.Int64) {
 		if n > 0 {
 			f.lastActive.Store(f.st.now())
 			if _, werr := dst.Write(buf[:n]); werr != nil {
-				f.abort()
+				f.abort(errorReason(werr))
 				return
 			}
-			counter.Add(int64(n))
+			total.Add(int64(n))
+			count(n)
 		}
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
 				closeWrite(dst)
 				return
 			}
-			f.abort()
+			f.abort(errorReason(rerr))
 			return
 		}
 	}
+}
+
+// resetError is the message of gVisor's ErrConnectionReset, as returned by
+// gonet (which flattens tcpip errors into errors.New(err.String())).
+var resetError = (&tcpip.ErrConnectionReset{}).String()
+
+// errorReason classifies a read or write error of a flow: a reset by
+// either side is "rst", anything else "error".
+func errorReason(err error) flow.Reason {
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return flow.ReasonRST
+	}
+	var oe *net.OpError
+	if errors.As(err, &oe) && oe.Err != nil && oe.Err.Error() == resetError {
+		return flow.ReasonRST
+	}
+	return flow.ReasonError
 }
 
 func closeWrite(c net.Conn) {
@@ -137,12 +173,16 @@ func closeWrite(c net.Conn) {
 }
 
 // abort resets both sides: RST to the app, RST (linger 0) upstream. Safe to
-// call concurrently and more than once.
-func (f *tcpFlow) abort() {
+// call concurrently and more than once; the first reason is the one
+// reported in flow_close.
+func (f *tcpFlow) abort(reason flow.Reason) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
 		return
+	}
+	if f.reason == "" {
+		f.reason = reason
 	}
 	f.ep.Abort()
 	if l, ok := f.up.(interface{ SetLinger(int) error }); ok {
@@ -151,16 +191,23 @@ func (f *tcpFlow) abort() {
 	_ = f.up.Close()
 }
 
-// finish releases both sides once the copy goroutines are done.
+// finish releases both sides once the copy goroutines are done, and closes
+// the flow record: "fin" unless the flow was aborted.
 func (f *tcpFlow) finish() {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.closed {
+		f.mu.Unlock()
 		return
 	}
 	f.closed = true
 	_ = f.app.Close()
 	_ = f.up.Close()
+	reason := f.reason
+	f.mu.Unlock()
+	if reason == "" {
+		reason = flow.ReasonFIN
+	}
+	f.rec.Close(reason, "")
 }
 
 // addFlow registers f for the sweeper, ResetUpstream and Close. It returns
@@ -225,7 +272,7 @@ func (st *Stack) sweepOnce() {
 	}
 	st.mu.Unlock()
 	for _, f := range idle {
-		f.abort()
+		f.abort(flow.ReasonIdle)
 	}
 	if len(idle) > 0 {
 		st.log.Debug("tcp idle flows closed", "n", len(idle))

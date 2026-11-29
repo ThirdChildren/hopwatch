@@ -20,6 +20,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 
+	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 	"github.com/ThirdChildren/hopwatch/engine/internal/upstream"
 )
 
@@ -31,6 +32,14 @@ const (
 	DefaultDNSIdleTimeout     = 10 * time.Second
 	DefaultMaxUDPAssociations = 4096
 	DefaultMaxInFlightTCP     = 512
+	DefaultUIDTimeout         = 2 * time.Second
+)
+
+// Causes of the cancellation of a network generation (Stack.gen), reported
+// as the close reason of the flows it ends.
+var (
+	errStop          = errors.New("stack stopped")
+	errNetworkChange = errors.New("network changed")
 )
 
 const nicID tcpip.NICID = 1
@@ -52,6 +61,18 @@ type Config struct {
 	// OnWriteError is called once when writes to the link keep failing,
 	// i.e. the TUN is unusable. It must not block. Optional.
 	OnWriteError func(tcpip.Error)
+	// Flows tracks the flows and emits their events. Nil disables tracking.
+	// The stack does not own it: the caller closes it after Close.
+	Flows *flow.Tracker
+	// OwnerUID resolves the UID of the app owning a flow (proto 6 or 17,
+	// src = app side on the TUN, dst = destination), or returns -1. It is
+	// called once per flow, never on the packet path (ADR-041): for TCP in
+	// parallel with the upstream dial, for UDP before it. Nil: UID -1.
+	OwnerUID func(proto int, src, dst netip.AddrPort) int32
+	// UIDTimeout bounds the wait for OwnerUID once the TCP dial is done;
+	// after it the flow goes on with UID -1 (ADR-064). Default
+	// DefaultUIDTimeout.
+	UIDTimeout time.Duration
 
 	TCPDialTimeout     time.Duration
 	TCPIdleTimeout     time.Duration
@@ -75,6 +96,7 @@ func (c *Config) setDefaults() {
 	def(&c.UDPIdleTimeout, DefaultUDPIdleTimeout)
 	def(&c.DNSIdleTimeout, DefaultDNSIdleTimeout)
 	def(&c.SweepInterval, c.TCPIdleTimeout/12)
+	def(&c.UIDTimeout, DefaultUIDTimeout)
 	if c.MaxUDPAssociations <= 0 {
 		c.MaxUDPAssociations = DefaultMaxUDPAssociations
 	}
@@ -103,7 +125,7 @@ type Stack struct {
 	// gen is cancelled on network change and on Close: it bounds every
 	// upstream dial.
 	gen       context.Context
-	genCancel context.CancelFunc
+	genCancel context.CancelCauseFunc
 	tcpFlows  map[*tcpFlow]struct{}
 	udpAssocs map[*udpAssoc]struct{}
 
@@ -135,10 +157,10 @@ func New(cfg Config) (*Stack, error) {
 		sweepKick: make(chan struct{}, 1),
 		sweepStop: make(chan struct{}),
 	}
-	st.gen, st.genCancel = context.WithCancel(context.Background())
+	st.gen, st.genCancel = context.WithCancelCause(context.Background())
 
 	if err := st.configure(); err != nil {
-		st.genCancel()
+		st.genCancel(errStop)
 		if st.link != nil {
 			st.link.detach()
 		}
@@ -235,6 +257,82 @@ func (st *Stack) countDialError(dst netip.AddrPort, err error) {
 	st.cnt.addDialError(dst, err)
 }
 
+// genReason is the close reason of a flow ended by the cancellation of its
+// network generation: network_change after ResetUpstream, stop otherwise.
+func genReason(gen context.Context) flow.Reason {
+	if errors.Is(context.Cause(gen), errNetworkChange) {
+		return flow.ReasonNetworkChange
+	}
+	return flow.ReasonStop
+}
+
+// reportDialFailure reports a flow whose upstream dial failed: flow_open
+// and flow_close with dial_failed and the error class ("protect" for a
+// protection failure), or with the reason of the cancellation if the dial
+// was cancelled by a network change or a stop (ADR-063).
+func (st *Stack) reportDialFailure(gen context.Context, o flow.Open, err error) {
+	switch {
+	case gen.Err() != nil:
+		st.cfg.Flows.Failed(o, genReason(gen), "")
+	case errors.Is(err, upstream.ErrProtect):
+		st.cfg.Flows.Failed(o, flow.ReasonDialFailed, "protect")
+	default:
+		st.cfg.Flows.Failed(o, flow.ReasonDialFailed, classifyDialError(err).String())
+	}
+}
+
+// uidLookup is a pending OwnerUID call.
+type uidLookup struct {
+	ch      chan int32
+	timeout time.Duration
+}
+
+// lookupUID starts resolving the owner of o on its own goroutine, so that
+// the binder call runs in parallel with the upstream dial (ADR-041).
+func (st *Stack) lookupUID(o flow.Open) uidLookup {
+	if st.cfg.OwnerUID == nil {
+		return uidLookup{}
+	}
+	l := uidLookup{ch: make(chan int32, 1), timeout: st.cfg.UIDTimeout}
+	st.wg.Add(1) // the caller holds a wg slot: the counter is not zero
+	go func() {
+		defer st.wg.Done()
+		l.ch <- st.ownerUID(o)
+	}()
+	return l
+}
+
+// wait returns the UID, or -1 if there is no resolver or it did not
+// answer within the timeout.
+func (l uidLookup) wait() int32 {
+	if l.ch == nil {
+		return flow.UnknownUID
+	}
+	select {
+	case uid := <-l.ch:
+		return uid
+	default:
+	}
+	t := time.NewTimer(l.timeout)
+	defer t.Stop()
+	select {
+	case uid := <-l.ch:
+		return uid
+	case <-t.C:
+		return flow.UnknownUID
+	}
+}
+
+// ownerUID calls the OwnerUID callback, turning a panic into UID -1.
+func (st *Stack) ownerUID(o flow.Open) (uid int32) {
+	if st.cfg.OwnerUID == nil {
+		return flow.UnknownUID
+	}
+	uid = flow.UnknownUID
+	defer st.recoverFlow("uid", nil)
+	return st.cfg.OwnerUID(int(o.Proto), o.Src, o.Dst)
+}
+
 // ResetUpstream closes every forwarded connection: TCP apps get a RST, UDP
 // associations are dropped and dials in progress are cancelled. Called when
 // the underlying network changes, so that apps reconnect on the new one.
@@ -244,16 +342,16 @@ func (st *Stack) ResetUpstream() {
 		st.mu.Unlock()
 		return
 	}
-	st.genCancel()
-	st.gen, st.genCancel = context.WithCancel(context.Background())
+	st.genCancel(errNetworkChange)
+	st.gen, st.genCancel = context.WithCancelCause(context.Background())
 	flows, assocs := st.snapshotLocked()
 	st.mu.Unlock()
 	st.cnt.NetworkChanges.Add(1)
 	for _, f := range flows {
-		f.abort()
+		f.abort(flow.ReasonNetworkChange)
 	}
 	for _, a := range assocs {
-		a.close()
+		a.close(flow.ReasonNetworkChange)
 	}
 	st.log.Info("upstream reset", "tcp", len(flows), "udp", len(assocs))
 }
@@ -277,7 +375,7 @@ func (st *Stack) Close(ctx context.Context) error {
 	st.closeOnce.Do(func() {
 		st.mu.Lock()
 		st.closing = true
-		st.genCancel()
+		st.genCancel(errStop)
 		flows, assocs := st.snapshotLocked()
 		st.mu.Unlock()
 		close(st.sweepStop)
@@ -290,10 +388,10 @@ func (st *Stack) Close(ctx context.Context) error {
 		// Stop forever under load (ADR-027, point 9).
 		st.link.detach()
 		for _, f := range flows {
-			f.abort()
+			f.abort(flow.ReasonStop)
 		}
 		for _, a := range assocs {
-			a.close()
+			a.close(flow.ReasonStop)
 		}
 		st.s.Destroy()
 	})

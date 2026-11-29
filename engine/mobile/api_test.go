@@ -5,6 +5,7 @@ package mobile
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"testing"
 
 	"go.uber.org/goleak"
@@ -109,9 +110,10 @@ func TestStartStopLifecycle(t *testing.T) {
 	if err := json.Unmarshal([]byte(Stats()), &stats); err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-	// 11 keys of api.1, 6 added in M1-P2 (dialErrorsBy is an object).
-	if len(stats) != 17 {
-		t.Errorf("Stats has %d keys, want 17", len(stats))
+	// 11 keys of api.1, 6 added in M1-P2 (dialErrorsBy is an object), 3
+	// in M1-P3.
+	if len(stats) != 20 {
+		t.Errorf("Stats has %d keys, want 20", len(stats))
 	}
 	if g := string(stats["goroutines"]); g == "0" || g == "" {
 		t.Errorf("goroutines = %q while running, want > 0", g)
@@ -160,7 +162,8 @@ func TestStatsIsValidJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(Stats()), &got); err != nil {
 		t.Fatalf("Stats() is not valid JSON: %v", err)
 	}
-	for _, k := range []string{"uptimeMs", "protectErrors", "nonUnicastDropped", "dialErrorsBy", "goHeapBytes"} {
+	for _, k := range []string{"uptimeMs", "protectErrors", "nonUnicastDropped", "dialErrorsBy", "goHeapBytes",
+		"flowsOpened", "uidUnknown", "eventsDropped"} {
 		if _, ok := got[k]; !ok {
 			t.Errorf("Stats() is missing key %q", k)
 		}
@@ -168,5 +171,71 @@ func TestStatsIsValidJSON(t *testing.T) {
 	// Stopped: every counter is zero, runtime metrics included.
 	if string(got["goroutines"]) != "0" || string(got["goHeapBytes"]) != "0" {
 		t.Errorf("runtime metrics while stopped = %s/%s, want 0", got["goroutines"], got["goHeapBytes"])
+	}
+}
+
+// recordingController checks the conversion of OwnerUID arguments.
+type recordingController struct {
+	fakeController
+	got []any
+}
+
+func (c *recordingController) OwnerUID(proto int32, srcIP string, srcPort int32, dstIP string, dstPort int32) int32 {
+	c.got = []any{proto, srcIP, srcPort, dstIP, dstPort}
+	return 10234
+}
+
+func TestControllerOwnerUIDConversion(t *testing.T) {
+	rc := &recordingController{}
+	a := controller{rc}
+	uid := a.OwnerUID(17, netip.MustParseAddrPort("[fd00:6877::1]:40122"), netip.MustParseAddrPort("203.0.113.53:443"))
+	if uid != 10234 {
+		t.Errorf("uid = %d", uid)
+	}
+	want := []any{int32(17), "fd00:6877::1", int32(40122), "203.0.113.53", int32(443)}
+	for i := range want {
+		if rc.got[i] != want[i] {
+			t.Errorf("argument %d = %v, want %v", i, rc.got[i], want[i])
+		}
+	}
+}
+
+func TestUpdateConfig(t *testing.T) {
+	// Stopped: a no-op, even with an invalid value.
+	if err := UpdateConfig(`{"flowUpdateIntervalMs": 1}`); err != nil {
+		t.Errorf("UpdateConfig while stopped = %v, want nil", err)
+	}
+	fd, _ := tunPair(t)
+	if err := Start(fd, `{"fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1"]}`, fakeController{}, fakeSink{}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = Stop() }()
+	if err := UpdateConfig(`{"dnsServers": ["192.0.2.2", "fe80::1%wlan0"], "flowUpdateIntervalMs": 1000}`); err != nil {
+		t.Errorf("UpdateConfig = %v", err)
+	}
+	if err := UpdateConfig(`{"dnsServers": ["not an ip"]}`); !errors.Is(err, engine.ErrInvalidConfig) {
+		t.Errorf("invalid UpdateConfig = %v, want ErrInvalidConfig", err)
+	}
+	if got := current.Load().Config(); len(got.DNSServers) != 2 || got.FlowUpdateIntervalMs != 1000 {
+		t.Errorf("config = %+v", got)
+	}
+}
+
+func TestStartRejectsInvalidAPI2Keys(t *testing.T) {
+	for _, cfg := range []string{`{"fakeDns": "fd00::2"}`, `{"dnsServers": ["x"]}`, `{"flowUpdateIntervalMs": 100}`} {
+		fd, peer := tunPair(t)
+		if err := Start(fd, cfg, fakeController{}, fakeSink{}); !errors.Is(err, engine.ErrInvalidConfig) {
+			t.Errorf("Start(%s) = %v, want ErrInvalidConfig", cfg, err)
+		}
+		assertPeerClosed(t, peer)
+	}
+}
+
+func TestGeoStubs(t *testing.T) {
+	if meta, err := LoadGeoDB("country", "/nonexistent.mmdb"); err == nil || meta != "" {
+		t.Errorf("LoadGeoDB = (%q, %v), want a not implemented error", meta, err)
+	}
+	if got := LookupGeo(`["203.0.113.53"]`); got != "[]" {
+		t.Errorf("LookupGeo = %q, want []", got)
 	}
 }

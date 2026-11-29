@@ -28,6 +28,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	gstack "gvisor.dev/gvisor/pkg/tcpip/stack"
 
+	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 	"github.com/ThirdChildren/hopwatch/engine/internal/testutil/netpair"
 	"github.com/ThirdChildren/hopwatch/engine/internal/upstream"
 )
@@ -793,7 +794,8 @@ func (zeroReader) Read(p []byte) (int, error) {
 }
 
 // BenchmarkTCPForward measures app -> engine -> loopback upload throughput
-// of a single TCP connection, entirely in memory.
+// of a single TCP connection, entirely in memory, with flow tracking and
+// OwnerUID enabled as in production (M1-P3).
 func BenchmarkTCPForward(b *testing.B) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -811,7 +813,7 @@ func BenchmarkTCPForward(b *testing.B) {
 		_ = c.Close()
 		received <- n
 	}()
-	e := newEnv(b, Config{})
+	e, _, _ := newFlowEnv(b, Config{}, flow.DefaultUpdateInterval)
 	c, err := e.dialTCP(netip.AddrPortFrom(remoteV4, ln.Addr().(*net.TCPAddr).AddrPort().Port()))
 	if err != nil {
 		b.Fatal(err)

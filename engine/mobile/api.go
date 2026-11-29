@@ -5,6 +5,7 @@ package mobile
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 
@@ -22,16 +23,23 @@ type Controller interface {
 	Protect(fd int32) bool
 	// OwnerUID resolves the UID of the app owning a connection
 	// (ConnectivityManager.getConnectionOwnerUid), using the 5-tuple as seen
-	// by the app on the TUN. proto is 6 for TCP and 17 for UDP. It returns -1
-	// if the owner is unknown. Not called by the engine in api.1.
+	// by the app on the TUN: srcIP/srcPort is the app side, dstIP/dstPort
+	// the original destination. proto is 6 for TCP and 17 for UDP. It
+	// returns -1 if the owner is unknown. Since api.2 the engine calls it
+	// once per flow on a Go goroutine, never on the packet path (ADR-041):
+	// for TCP in parallel with the upstream dial (the app handshake waits
+	// for it, at most 2 s), for UDP before the dial.
 	OwnerUID(proto int32, srcIP string, srcPort int32, dstIP string, dstPort int32) int32
 }
 
 // EventSink receives batched engine events.
 type EventSink interface {
-	// OnEvents delivers a JSON array of events (see the package
-	// documentation). It is called on a Go goroutine; the implementation must
-	// only enqueue the payload and return quickly.
+	// OnEvents delivers a JSON array of at most 1000 events (see the
+	// package documentation). The engine calls it from a single dedicated
+	// goroutine, never from the packet path. Since api.2 it may block when
+	// the app is behind (backpressure): the engine keeps forwarding and
+	// queues up to 8192 events, then drops new ones (eventsDropped). The
+	// payload is not reused by the engine after the call returns.
 	OnEvents(payload []byte)
 }
 
@@ -46,13 +54,19 @@ type EventSink interface {
 // returns an error if tunFd is negative, if the engine is already running,
 // if c or s is nil, or if configJSON is invalid.
 //
-// configJSON keys used by api.1 (unknown keys are ignored, missing keys take
-// the default):
+// configJSON keys known to this engine (unknown keys are ignored; missing
+// or null keys take the default):
 //
-//	{"mtu": 1500, "logLevel": "warn", "batchIntervalMs": 500}
+//	{"mtu": 1500, "logLevel": "warn", "batchIntervalMs": 500,
+//	 "fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1", "fe80::1%wlan0"],
+//	 "flowUpdateIntervalMs": 5000}
 //
-// mtu must be in [1280, 9000], logLevel one of debug, info, warn, error, and
-// batchIntervalMs in [50, 10000].
+// mtu must be in [1280, 9000], logLevel one of debug, info, warn, error,
+// batchIntervalMs in [50, 10000] and flowUpdateIntervalMs in [1000, 60000].
+// fakeDns is a unicast IPv4 literal or "" (off, the default); dnsServers
+// holds up to 8 unicast IP literals (IPv6 with an optional %zone). The fake
+// DNS relay that uses them arrives in M1-P5a; dnsUpstream, dotServer and
+// dnsFallback in M1-P5c (ignored until then).
 //
 // If the TUN fails later (read or write error), the engine emits a fatal
 // engine_error event and stops by itself: IsRunning then returns false. The
@@ -106,6 +120,10 @@ type controller struct{ c Controller }
 
 func (a controller) Protect(fd int) bool { return a.c.Protect(int32(fd)) }
 
+func (a controller) OwnerUID(proto int, src, dst netip.AddrPort) int {
+	return int(a.c.OwnerUID(int32(proto), src.Addr().String(), int32(src.Port()), dst.Addr().String(), int32(dst.Port())))
+}
+
 // Stop stops the engine. It is idempotent: calling it when the engine is not
 // running returns nil. It blocks until every engine goroutine has exited (at
 // most 3 s) and closes the upstream sockets and the TUN fd. It must not be
@@ -134,13 +152,49 @@ func IsRunning() bool {
 
 // OnNetworkChanged must be called by the app when the default network
 // changes. It closes every upstream connection (RST to TCP apps, UDP
-// associations dropped) so that apps reconnect on the new network. It is a
-// no-op returning nil when the engine is not running.
+// associations dropped) so that apps reconnect on the new network; the
+// flows closed this way have reason "network_change". It is a no-op
+// returning nil when the engine is not running.
 func OnNetworkChanged() error {
 	if e := current.Load(); e != nil {
 		e.NetworkChanged()
 	}
 	return nil
+}
+
+// UpdateConfig changes the configuration of the running engine. It accepts
+// only dnsServers and flowUpdateIntervalMs (dnsUpstream, dotServer and
+// dnsFallback from M1-P5c); other keys are ignored and a missing or null
+// key keeps its current value. Validation is the same as in Start: an
+// invalid value returns an error and leaves the configuration unchanged.
+// A new flowUpdateIntervalMs applies from the next update period. The app
+// calls it on every change of the underlying network, before
+// OnNetworkChanged. It is a no-op returning nil when the engine is not
+// running.
+func UpdateConfig(configJSON string) error {
+	e := current.Load()
+	if e == nil || !e.Running() {
+		return nil
+	}
+	if err := e.UpdateConfig(configJSON); err != nil {
+		return fmt.Errorf("updateConfig: %w", err)
+	}
+	return nil
+}
+
+// LoadGeoDB loads (or, with an empty path, unloads) the uncompressed MMDB
+// file at path as the kind "country" or "asn" database of the process and
+// returns its metadata as JSON (ADR-043). Not implemented yet: it always
+// returns an error until M1-P6.
+func LoadGeoDB(kind string, path string) (string, error) {
+	return "", errors.New("loadGeoDB: not implemented")
+}
+
+// LookupGeo looks up a JSON array of at most 4096 IP strings and returns a
+// JSON array of geo objects (ADR-043). Not implemented yet: it always
+// returns "[]" until M1-P6.
+func LookupGeo(ipsJSON string) string {
+	return "[]"
 }
 
 // Stats returns a JSON snapshot of the engine counters:
@@ -150,7 +204,8 @@ func OnNetworkChanged() error {
 //	 "protectErrors":0,"udpDropped":0,"nonUnicastDropped":2,
 //	 "dialErrorsV4":0,"dialErrorsV6":4,
 //	 "dialErrorsBy":{"refused":0,"timeout":0,"unreachable":4,"permission":0,"other":0},
-//	 "networkChanges":1,"goroutines":57,"goHeapBytes":7340032}
+//	 "networkChanges":1,"goroutines":57,"goHeapBytes":7340032,
+//	 "flowsOpened":534,"uidUnknown":2,"eventsDropped":0}
 //
 // dialErrors counts the failed upstream dials other than protection
 // failures (protectErrors). dialErrorsV4 and dialErrorsV6 split them by IP
@@ -161,7 +216,10 @@ func OnNetworkChanged() error {
 // add up to dialErrors. networkChanges counts the OnNetworkChanged calls
 // made while running. goroutines and goHeapBytes (bytes of heap objects)
 // describe the Go runtime of the process and come from runtime/metrics,
-// which does not stop the world.
+// which does not stop the world. flowsOpened counts the flows reported with
+// flow_open (failed dials included), uidUnknown those with UID -1 and
+// eventsDropped the events discarded because the queue was full (it must
+// stay 0).
 //
 // All counters are zero when the engine is not running. Later API levels
 // may add keys but never remove existing ones.

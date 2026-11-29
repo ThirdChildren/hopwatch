@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 
+	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 	"github.com/ThirdChildren/hopwatch/engine/internal/stack"
 	"github.com/ThirdChildren/hopwatch/engine/internal/tun"
 	"github.com/ThirdChildren/hopwatch/engine/internal/upstream"
@@ -31,21 +34,28 @@ var ErrStopTimeout = errors.New("engine did not stop in time")
 
 // Controller is the part of the platform the engine calls back
 // (VpnService). Protect is called before connect() on every outbound
-// socket.
+// socket. OwnerUID resolves the app owning a flow (proto 6 or 17, src =
+// app side on the TUN, dst = destination), -1 if unknown; the engine calls
+// it once per flow, never on the packet path (ADR-041).
 type Controller interface {
 	Protect(fd int) bool
+	OwnerUID(proto int, src, dst netip.AddrPort) int
 }
 
 // Engine is a running engine instance: TUN, gVisor stack and forwarders.
 type Engine struct {
-	cfg     Config
 	log     *slog.Logger
 	cnt     stack.Counters
 	started time.Time
 
+	// cfgMu guards cfg, which UpdateConfig changes.
+	cfgMu sync.Mutex
+	cfg   Config
+
 	dev    *tun.Device
 	st     *stack.Stack
 	events *batcher
+	flows  *flow.Tracker
 
 	protectReported atomic.Bool
 	stopping        atomic.Bool
@@ -87,9 +97,14 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 	}
 	e := &Engine{cfg: cfg, log: log, started: time.Now(), done: make(chan struct{})}
 	e.events = newBatcher(sink, time.Duration(cfg.BatchIntervalMs)*time.Millisecond, log)
+	e.flows = flow.NewTracker(e.events, flow.Options{
+		UpdateInterval: time.Duration(cfg.FlowUpdateIntervalMs) * time.Millisecond,
+		Logger:         log,
+	})
 
 	dev, err := tun.New(tunFd, uint32(cfg.MTU), e.onTunClosed)
 	if err != nil {
+		e.flows.Close(flow.ReasonStop)
 		e.events.close()
 		return nil, fmt.Errorf("engine: %w", err)
 	}
@@ -119,15 +134,28 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 		Logger:       log,
 		OnPanic:      e.onPanic,
 		OnWriteError: e.onTunWriteError,
+		Flows:        e.flows,
+		OwnerUID: func(proto int, src, dst netip.AddrPort) int32 {
+			return clampUID(c.OwnerUID(proto, src, dst))
+		},
 	})
 	if err != nil {
 		_ = dev.Close()
+		e.flows.Close(flow.ReasonStop)
 		e.events.close()
 		return nil, fmt.Errorf("engine: %w", err)
 	}
 	e.st = st
-	log.Info("engine started", "mtu", cfg.MTU)
+	log.Info("engine started", "mtu", cfg.MTU, "flowUpdateIntervalMs", cfg.FlowUpdateIntervalMs)
 	return e, nil
+}
+
+// clampUID maps an out-of-range answer of OwnerUID to -1 (unknown).
+func clampUID(uid int) int32 {
+	if uid < 0 || uid > 1<<31-1 {
+		return flow.UnknownUID
+	}
+	return int32(uid)
 }
 
 // onTunClosed runs on the link dispatcher goroutine when the TUN read loop
@@ -192,12 +220,18 @@ func (e *Engine) teardown() {
 	defer cancel()
 	// Aborts every flow and destroys the stack, which detaches the TUN link
 	// endpoint and waits for its dispatcher: after this nothing reads the
-	// fd, even if some forwarder goroutine is still winding down.
+	// fd, even if some forwarder goroutine is still winding down. Every
+	// flow ended here emits flow_close(stop).
 	err := e.st.Close(ctx)
 	if cerr := e.dev.Close(); cerr != nil && err == nil {
 		err = cerr
 	}
-	e.events.close() // flushes pending events
+	// Flows whose goroutine did not finish in time are closed here, so
+	// that the app gets a flow_close for every flow_open.
+	e.flows.Close(flow.ReasonStop)
+	// Delivers every pending event, flow_close(stop) included, before Stop
+	// returns. The sink may block: the app keeps consuming during Stop.
+	e.events.close()
 	e.stopErr = err
 	close(e.done)
 	e.log.Info("engine stopped")
@@ -233,6 +267,35 @@ func (e *Engine) NetworkChanged() {
 	e.st.ResetUpstream()
 }
 
+// UpdateConfig applies the keys of configJSON accepted while running
+// (dnsServers, flowUpdateIntervalMs; ApplyUpdate). An invalid value leaves
+// the configuration unchanged and returns an error. After a stop it is a
+// no-op returning nil.
+func (e *Engine) UpdateConfig(configJSON string) error {
+	if e.stopping.Load() {
+		return nil
+	}
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	next, err := e.cfg.ApplyUpdate(configJSON)
+	if err != nil {
+		return fmt.Errorf("engine: update config: %w", err)
+	}
+	e.cfg = next
+	e.flows.SetUpdateInterval(time.Duration(next.FlowUpdateIntervalMs) * time.Millisecond)
+	e.log.Info("config updated", "dnsServers", len(next.DNSServers), "flowUpdateIntervalMs", next.FlowUpdateIntervalMs)
+	return nil
+}
+
+// Config returns a copy of the current configuration.
+func (e *Engine) Config() Config {
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	c := e.cfg
+	c.DNSServers = slices.Clone(c.DNSServers)
+	return c
+}
+
 // Stats returns a snapshot of the counters and of the Go runtime.
 func (e *Engine) Stats() Stats {
 	c := &e.cnt
@@ -255,5 +318,8 @@ func (e *Engine) Stats() Stats {
 		NetworkChanges:    c.NetworkChanges.Load(),
 		Goroutines:        goroutines,
 		GoHeapBytes:       heap,
+		FlowsOpened:       e.flows.Opened(),
+		UIDUnknown:        e.flows.UIDUnknown(),
+		EventsDropped:     e.events.droppedTotal(),
 	}
 }

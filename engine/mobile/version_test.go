@@ -17,7 +17,7 @@ func TestVersionFormat(t *testing.T) {
 }
 
 func TestVersionAPILevel(t *testing.T) {
-	if got, want := Version(), "engine/0.1.0+api.1"; got != want {
+	if got, want := Version(), "engine/0.2.0+api.2"; got != want {
 		t.Errorf("Version() = %q, want %q", got, want)
 	}
 }

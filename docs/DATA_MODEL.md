@@ -55,13 +55,13 @@ Una riga per esecuzione del motore (avvio della VPN).
 | cc | TEXT? | paese (ISO 3166-1 alpha-2) |
 | asn | INT? | |
 | asOrg | TEXT? | organizzazione dell'ASN |
-| startTs | INT ms | |
+| startTs | INT ms | = `flow_open.ts`, arrivo del primo pacchetto del flusso (SYN o primo datagramma), ms epoch UTC |
 | endTs | INT ms? | `null` se aperto |
 | bytesUp / bytesDown | INT | contatori assoluti dell'ultimo evento |
 | screenOn | BOOL | all'apertura (ADR-045) |
 | appForeground | BOOL? | all'apertura; `null` senza "Accesso all'utilizzo" |
 | upstream | TEXT | `direct` (`wireguard` da M5) |
-| closeReason | TEXT? | `fin`, `rst`, `idle`, `network_change`, `stop`, `error`, `dial_failed`, `lost` |
+| closeReason | TEXT? | `fin`, `rst`, `idle`, `network_change`, `stop`, `error`, `dial_failed` (motore) e `lost` (Kotlin); UDP mai `fin`/`rst` (ADR-063) |
 | dialError | TEXT? | con `dial_failed`: `refused`, `timeout`, `unreachable`, `permission`, `other`, `protect` |
 
 Indici: `(startTs)`, `(uid, startTs)`, `(domain)`, `(dstIp)`, `(cc, startTs)`, `(endTs, startTs)`, `(sessionId)`. Le query della lista hanno **sempre** un intervallo (default 24 h).

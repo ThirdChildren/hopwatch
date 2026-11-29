@@ -52,7 +52,7 @@ class EngineClientTest {
     @Test
     fun incompatibleEngineNeverOpensTheTun() =
         runTest(dispatcher) {
-            binding.version = { "engine/0.2.0+api.2" }
+            binding.version = { "engine/0.1.0+api.1" }
             var opened = false
 
             val result =
@@ -61,7 +61,7 @@ class EngineClientTest {
                     7
                 }
 
-            assertEquals(StartResult.Incompatible("engine/0.2.0+api.2"), result)
+            assertEquals(StartResult.Incompatible("engine/0.1.0+api.1"), result)
             assertFalse("the fd would leak: nobody would close it", opened)
             assertNull(binding.startedFd)
         }
@@ -240,7 +240,7 @@ class EngineClientTest {
         }
 
     private class FakeEngineBinding : EngineBinding {
-        var version: () -> String = { "engine/0.1.0+api.1" }
+        var version: () -> String = { "engine/0.2.0+api.2" }
         var startError: EngineException? = null
         var stopError: EngineException? = null
         var statsJson = "{}"

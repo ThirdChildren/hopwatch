@@ -10,19 +10,21 @@ import org.junit.Test
 class EngineVersionTest {
     @Test
     fun parsesCurrentEngineVersion() {
-        val version = EngineVersion.parse("engine/0.1.0+api.1")
+        val version = EngineVersion.parse("engine/0.2.0+api.2")
 
-        assertEquals(EngineVersion(major = 0, minor = 1, patch = 0, apiLevel = 1), version)
+        assertEquals(EngineVersion(major = 0, minor = 2, patch = 0, apiLevel = 2), version)
         assertTrue(version!!.isCompatible)
-        assertEquals("engine/0.1.0+api.1", version.toString())
+        assertEquals("engine/0.2.0+api.2", version.toString())
     }
 
     @Test
     fun otherApiLevelIsIncompatible() {
-        val version = EngineVersion.parse("engine/1.4.2+api.2")!!
+        listOf("engine/0.1.0+api.1" to 1, "engine/1.4.2+api.3" to 3).forEach { (raw, level) ->
+            val version = EngineVersion.parse(raw)!!
 
-        assertEquals(2, version.apiLevel)
-        assertFalse(version.isCompatible)
+            assertEquals(level, version.apiLevel)
+            assertFalse("$raw must be incompatible", version.isCompatible)
+        }
     }
 
     @Test
@@ -45,7 +47,7 @@ class EngineVersionTest {
     }
 
     @Test
-    fun supportedApiLevelIsOne() {
-        assertEquals(1, EngineVersion.SUPPORTED_API_LEVEL)
+    fun supportedApiLevelIsTwo() {
+        assertEquals(2, EngineVersion.SUPPORTED_API_LEVEL)
     }
 }

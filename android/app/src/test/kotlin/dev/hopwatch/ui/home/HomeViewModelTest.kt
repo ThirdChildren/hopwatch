@@ -40,7 +40,7 @@ class HomeViewModelTest {
     private val formattedBytes = mutableListOf<Long>()
     private var networkPermission = true
     private var localNetworkPermission = true
-    private val ready = EngineStatus.Ready(engineVersion = "engine/0.1.0+api.1")
+    private val ready = EngineStatus.Ready(engineVersion = "engine/0.2.0+api.2")
 
     @Before
     fun setUp() {
@@ -52,7 +52,7 @@ class HomeViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun viewModel(version: () -> String = { "engine/0.1.0+api.1" }) =
+    private fun viewModel(version: () -> String = { "engine/0.2.0+api.2" }) =
         HomeViewModel(
             engine = FakeEngineBinding(version),
             vpnState = vpnState,
@@ -92,10 +92,10 @@ class HomeViewModelTest {
     @Test
     fun otherApiLevelIsIncompatible() =
         runTest(dispatcher) {
-            viewModel { "engine/0.2.0+api.2" }.uiState.test {
+            viewModel { "engine/0.1.0+api.1" }.uiState.test {
                 skipItems(1)
                 val state = awaitItem()
-                assertEquals(EngineStatus.Incompatible("engine/0.2.0+api.2", requiredApiLevel = 1), state.engine)
+                assertEquals(EngineStatus.Incompatible("engine/0.1.0+api.1", requiredApiLevel = 2), state.engine)
                 assertFalse(state.canStart)
             }
         }
@@ -105,7 +105,7 @@ class HomeViewModelTest {
         runTest(dispatcher) {
             viewModel { "garbage" }.uiState.test {
                 skipItems(1)
-                assertEquals(EngineStatus.Incompatible("garbage", requiredApiLevel = 1), awaitItem().engine)
+                assertEquals(EngineStatus.Incompatible("garbage", requiredApiLevel = 2), awaitItem().engine)
             }
         }
 
@@ -133,7 +133,7 @@ class HomeViewModelTest {
             var calls = 0
             viewModel {
                 calls++
-                "engine/0.1.0+api.1"
+                "engine/0.2.0+api.2"
             }
 
             assertEquals(0, calls)

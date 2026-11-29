@@ -10,10 +10,12 @@
 //
 // # API level
 //
-// This is API level api.1 (milestone M0). [Version] reports it as
-// "engine/x.y.z+api.N"; the app checks N at startup. Adding functions,
-// events or JSON fields is compatible and keeps N; renaming, removing or
-// changing the meaning of anything increments N.
+// This is API level api.2 (milestone M1, ADR-040). [Version] reports it as
+// "engine/x.y.z+api.N"; the app checks N at startup with an exact match.
+// Adding functions, events or JSON fields is compatible and keeps N;
+// renaming, removing or changing the meaning of anything increments N.
+// api.2 is not compatible with api.1: OwnerUID is now called for every
+// flow, OnEvents may block and the flow events are new.
 //
 // # Contract
 //
@@ -25,38 +27,68 @@
 //   - [Start] does not block: it sets up the stack, starts the goroutines and
 //     returns. It fails if the engine is already running or the
 //     configuration is invalid.
-//   - [Stop] is idempotent. It blocks until every engine goroutine has exited
-//     (at most 3 s), and closes the upstream sockets and the TUN fd. It must
-//     not be called from the thread of a [Controller] or [EventSink]
-//     callback: that would deadlock.
+//   - [Stop] is idempotent. It emits flow_close (reason "stop") for every
+//     open flow, delivers the last payload and blocks until every engine
+//     goroutine has exited (at most 3 s); it closes the upstream sockets and
+//     the TUN fd. It must not be called from the thread of a [Controller] or
+//     [EventSink] callback, and the app must keep consuming OnEvents while
+//     it waits for Stop (no lock shared between the consumer and Stop).
 //   - [Controller.Protect] is called on Go goroutines (JNI-attached threads)
 //     before connect(). If it returns false the connection is aborted (RST to
 //     the app) and counted in protectErrors.
-//   - [Controller.OwnerUID] is implemented by the app in api.1 but not yet
-//     called by the engine; it is part of the interface so that api.1 does
-//     not change when attribution arrives.
-//   - [EventSink.OnEvents] receives batched events as a JSON array. In api.1
-//     the only event is engine_error. The app must only enqueue the payload
-//     and return: no heavy work on the calling thread.
+//   - [Controller.OwnerUID] is called once per flow (ADR-041): for TCP in
+//     parallel with the upstream dial, awaited (at most 2 s) before the
+//     handshake with the app or the RST; for UDP before the dial. Never on
+//     the packet path. -1 is counted in uidUnknown.
+//   - [EventSink.OnEvents] receives batched events as a JSON array, at most
+//     1000 events per call, from a single goroutine, at most once per
+//     batchIntervalMs except when catching up with a backlog. It may block
+//     (backpressure): the engine keeps forwarding and queues up to 8192
+//     events (updates of the same flow are merged); beyond that new events
+//     are dropped, counted in eventsDropped and reported by an
+//     events_dropped event at the start of the next payload.
 //   - A TUN read or write failure is fatal: the engine emits
 //     engine_error with fatal=true and stops by itself ([IsRunning] turns
 //     false). The app then calls [Stop], which stays idempotent.
 //   - [OnNetworkChanged] closes every upstream connection (RST to TCP apps,
 //     UDP associations dropped) so that apps reconnect on the new network.
-//   - The app calls Start, Stop and Stats from a background dispatcher
-//     (Dispatchers.IO), never from the main thread.
+//   - [UpdateConfig] changes dnsServers and flowUpdateIntervalMs while
+//     running; [LoadGeoDB] and [LookupGeo] are stubs until M1-P6.
+//   - The app calls Start, Stop, Stats and UpdateConfig from a background
+//     dispatcher (Dispatchers.IO), never from the main thread.
 //
 // # Events
 //
-// engine_error, delivered through [EventSink.OnEvents]:
+// Delivered through [EventSink.OnEvents]; ts is in ms since the Unix epoch
+// (UTC):
 //
-//	[{"t":"engine_error","ts":1764150200000,"code":"tun_read","fatal":true,"msg":"..."}]
+//	[{"t":"flow_open","id":1842,"ts":1764150000123,"proto":6,
+//	  "src":"10.111.222.1:48211","dst":"203.0.113.53:443","uid":10234,
+//	  "domainSrc":"none"},
+//	 {"t":"flow_update","id":1842,"ts":1764150006200,"up":5120,"down":20480},
+//	 {"t":"flow_close","id":1842,"ts":1764150030000,"up":6144,"down":40960,"reason":"fin"},
+//	 {"t":"flow_close","id":1843,"ts":1764150031001,"up":0,"down":0,
+//	  "reason":"dial_failed","err":"unreachable"},
+//	 {"t":"events_dropped","ts":1764150040000,"n":42},
+//	 {"t":"engine_error","ts":1764150200000,"code":"tun_read","fatal":true,"msg":"..."}]
 //
-// code is one of tun_read, tun_write, panic, protect, stack. ts is in ms
-// since the Unix epoch (UTC). With fatal=true the app stops the VPN and
-// notifies the user; with fatal=false the engine keeps running (for example
-// after a panic recovered in a single flow). msg never contains IP
-// addresses, domain names or app names.
+// flow_open is emitted when the upstream is connected (or together with
+// flow_close for a failed dial); its ts is the arrival of the first packet
+// (SYN or first datagram). id is unique within one run of [Start]. src is
+// the app side as seen on the TUN, dst the original destination. domain,
+// domainSrc (sni, http, dns or none), alpn, ech and geo come from later M1
+// steps. flow_update carries absolute counters (payload bytes, up = app to
+// upstream), only for flows with new bytes or metadata, at most once per
+// flowUpdateIntervalMs; a single timer serves all flows and does not run
+// while no flow changes. flow_close carries the final counters and reason:
+// fin, rst, idle, network_change, stop, error or dial_failed (with err =
+// refused, timeout, unreachable, permission, other or protect).
+//
+// engine_error code is one of tun_read, tun_write, panic, protect, stack.
+// With fatal=true the app stops the VPN and notifies the user; with
+// fatal=false the engine keeps running (for example after a panic
+// recovered in a single flow). msg never contains IP addresses, domain
+// names or app names.
 //
 // The full contract, including later API levels, is in docs/ENGINE_API.md.
 package mobile

@@ -12,5 +12,12 @@
 //   - UDP uses one connected upstream socket per 5-tuple association;
 //   - ICMP is not forwarded, and the stack never answers echo requests on
 //     behalf of remote hosts;
-//   - multicast and broadcast destinations are dropped at the link layer.
+//   - multicast and broadcast destinations are dropped at the link layer;
+//   - every flow is tracked by Config.Flows (M1-P3, ADR-040): flow_open when
+//     the upstream is connected (with flow_close for a failed dial), byte
+//     counts on every copied chunk, flow_close with the cause (fin, rst,
+//     idle, network_change, stop, error, dial_failed);
+//   - the owner UID is resolved once per flow (ADR-041): for TCP on a
+//     goroutine started with the dial and awaited before the handshake or
+//     the RST, for UDP before the dial.
 package stack

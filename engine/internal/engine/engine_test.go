@@ -32,6 +32,15 @@ type fakeController struct {
 	mu    sync.Mutex
 	calls int
 	deny  bool
+	// uid is returned by OwnerUID (0 means testUID); uidCalls records the
+	// calls.
+	uid      int
+	uidCalls []uidCall
+}
+
+type uidCall struct {
+	proto    int
+	src, dst netip.AddrPort
 }
 
 func (c *fakeController) Protect(int) bool {
@@ -40,6 +49,18 @@ func (c *fakeController) Protect(int) bool {
 	c.calls++
 	return !c.deny
 }
+
+func (c *fakeController) OwnerUID(proto int, src, dst netip.AddrPort) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.uidCalls = append(c.uidCalls, uidCall{proto, src, dst})
+	if c.uid == 0 {
+		return testUID
+	}
+	return c.uid
+}
+
+const testUID = 10234
 
 type sink struct {
 	mu     sync.Mutex
@@ -57,7 +78,10 @@ func (s *sink) OnEvents(payload []byte) {
 	s.mu.Lock()
 	s.events = append(s.events, evs...)
 	s.mu.Unlock()
-	s.got <- struct{}{}
+	select {
+	case s.got <- struct{}{}:
+	default:
+	}
 }
 
 func (s *sink) snapshot() []map[string]any {
@@ -99,13 +123,23 @@ type harness struct {
 
 func newHarness(t *testing.T, cfg Config, ctrl *fakeController) *harness {
 	t.Helper()
+	return newHarnessSink(t, cfg, ctrl, nil)
+}
+
+// newHarnessSink is newHarness with another event sink (h.sink then stays
+// empty).
+func newHarnessSink(t *testing.T, cfg Config, ctrl *fakeController, es EventSink) *harness {
+	t.Helper()
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := &harness{t: t, appFd: fds[1], ctrl: ctrl, sink: newSink(), logs: &logBuffer{}, closed: make(chan tcpip.Error, 1)}
 	logger := slog.New(slog.NewTextHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	eng, err := start(cfg, fds[0], ctrl, h.sink, options{
+	if es == nil {
+		es = h.sink
+	}
+	eng, err := start(cfg, fds[0], ctrl, es, options{
 		logger: logger,
 		dialer: func(p upstream.ProtectFunc) upstream.Dialer {
 			return netpair.RedirectDialer{Inner: upstream.NewDirect(p), Map: netpair.ToLoopbackPort}
@@ -280,7 +314,7 @@ func TestStopClosesFdAndGoroutines(t *testing.T) {
 // TestTunFailureIsFatal: when the TUN goes away the engine reports a fatal
 // engine_error and stops by itself.
 func TestTunFailureIsFatal(t *testing.T) {
-	h := newHarness(t, Config{MTU: 1500, LogLevel: "warn", BatchIntervalMs: 10_000}, &fakeController{})
+	h := newHarness(t, batchConfig(10_000), &fakeController{})
 	if err := unix.Shutdown(h.appFd, unix.SHUT_RDWR); err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +384,7 @@ func TestNetworkChangedResetsFlows(t *testing.T) {
 }
 
 func TestProtectRefusedIsReportedOnce(t *testing.T) {
-	h := newHarness(t, Config{MTU: 1500, LogLevel: "warn", BatchIntervalMs: 50}, &fakeController{deny: true})
+	h := newHarness(t, batchConfig(50), &fakeController{deny: true})
 	for range 3 {
 		if c, err := h.dial(closedPort(t)); err == nil {
 			_ = c.Close()
@@ -365,10 +399,38 @@ func TestProtectRefusedIsReportedOnce(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no event delivered")
 	}
-	evs := h.sink.snapshot()
+	evs := ofType(h.sink.snapshot(), "engine_error")
 	if len(evs) != 1 || evs[0]["code"] != CodeProtect || evs[0]["fatal"] != false {
 		t.Errorf("events = %v, want a single non-fatal protect error", evs)
 	}
+	// Every refused socket is a failed flow with err "protect".
+	closes := ofType(h.sink.snapshot(), "flow_close")
+	if len(closes) != 3 {
+		t.Fatalf("flow_close events = %v, want 3", closes)
+	}
+	for _, ev := range closes {
+		if ev["reason"] != "dial_failed" || ev["err"] != "protect" {
+			t.Errorf("flow_close = %v, want dial_failed/protect", ev)
+		}
+	}
+}
+
+// ofType returns the events with field t equal to typ.
+func ofType(evs []map[string]any, typ string) []map[string]any {
+	var out []map[string]any
+	for _, ev := range evs {
+		if ev["t"] == typ {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// batchConfig is the default configuration with another batch interval.
+func batchConfig(ms int) Config {
+	c := DefaultConfig()
+	c.BatchIntervalMs = ms
+	return c
 }
 
 func closedPort(t *testing.T) uint16 {

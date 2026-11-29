@@ -15,6 +15,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
+
+	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 )
 
 // udpAssoc is a forwarded UDP association (one app 5-tuple, ADR-019): a
@@ -22,7 +24,9 @@ import (
 // upstream.
 type udpAssoc struct {
 	st      *Stack
+	src     netip.AddrPort
 	dst     netip.AddrPort
+	start   time.Time
 	app     *gonet.UDPConn
 	timeout time.Duration
 
@@ -30,18 +34,23 @@ type udpAssoc struct {
 
 	mu     sync.Mutex
 	up     net.Conn
+	rec    *flow.Record
 	closed bool
+	// reason is why the association ended (first cause wins).
+	reason flow.Reason
 }
 
 // handleUDP runs on the link dispatcher goroutine for the first packet of
 // every new 5-tuple: it must not block. It creates the app-side endpoint
-// (which queues the packet) and hands the upstream dial to a goroutine.
-// It always returns true, so the stack never sends ICMP port unreachable.
+// (which queues the packet) and hands the UID lookup and the upstream dial
+// to a goroutine. It always returns true, so the stack never sends ICMP
+// port unreachable.
 func (st *Stack) handleUDP(r *udp.ForwarderRequest) (handled bool) {
 	defer st.recoverFlow("udp", nil)
 	handled = true
 
-	dst := destination(r.ID())
+	id := r.ID()
+	dst := destination(id)
 	timeout := st.cfg.UDPIdleTimeout
 	if dst.Port() == 53 {
 		timeout = st.cfg.DNSIdleTimeout
@@ -62,7 +71,10 @@ func (st *Stack) handleUDP(r *udp.ForwarderRequest) (handled bool) {
 		st.log.Debug("udp endpoint failed", "dst", dst, "err", err)
 		return
 	}
-	a := &udpAssoc{st: st, dst: dst, app: gonet.NewUDPConn(&wq, ep), timeout: timeout}
+	a := &udpAssoc{
+		st: st, src: source(id), dst: dst, start: st.cfg.Flows.Now(),
+		app: gonet.NewUDPConn(&wq, ep), timeout: timeout,
+	}
 	a.lastActive.Store(st.now())
 	st.udpAssocs[a] = struct{}{}
 	st.wg.Add(1)
@@ -74,57 +86,81 @@ func (a *udpAssoc) run(gen context.Context) {
 	st := a.st
 	defer st.wg.Done()
 	defer func() {
-		a.close()
+		a.close(flow.ReasonError) // no-op if already closed with a reason
 		st.mu.Lock()
 		delete(st.udpAssocs, a)
 		st.mu.Unlock()
 	}()
-	defer st.recoverFlow("udp", a.close)
+	defer st.recoverFlow("udp", func() { a.close(flow.ReasonError) })
 
+	open := flow.Open{Proto: flow.ProtoUDP, Src: a.src, Dst: a.dst, Start: a.start}
+	// Before the dial (ADR-041): the app socket of a short exchange (a DNS
+	// query) may be gone by the time the dial returns.
+	open.UID = st.ownerUID(open)
 	ctx, cancel := context.WithTimeout(gen, st.cfg.TCPDialTimeout)
 	up, err := st.cfg.Dialer.DialUDP(ctx, a.dst)
 	cancel()
 	if err != nil {
 		st.countDialError(a.dst, err)
 		st.log.Debug("udp dial failed", "dst", a.dst, "err", err)
+		a.dialFailed(gen, open, err)
 		return
 	}
-	if !a.setUp(up) {
+	if !a.setUp(up, open) {
 		return
 	}
 	st.cnt.UDPOpened.Add(1)
 	st.cnt.UDPActive.Add(1)
 	defer st.cnt.UDPActive.Add(-1)
 
+	rec := a.rec
 	downDone := make(chan struct{})
 	st.wg.Add(1)
 	go func() {
 		defer st.wg.Done()
 		defer close(downDone)
-		defer st.recoverFlow("udp", a.close)
-		a.pump(a.app, up, &st.cnt.BytesDown)
+		defer st.recoverFlow("udp", func() { a.close(flow.ReasonError) })
+		a.pump(a.app, up, &st.cnt.BytesDown, rec.AddDown)
 	}()
-	a.pump(up, a.app, &st.cnt.BytesUp)
+	a.pump(up, a.app, &st.cnt.BytesUp, rec.AddUp)
 	<-downDone
 }
 
-// setUp stores the upstream socket; it returns false (and closes up) if the
-// association was closed while dialing.
-func (a *udpAssoc) setUp(up net.Conn) bool {
+// dialFailed reports the failed dial, unless the association was closed
+// meanwhile (stop or network change): then the flow is reported with that
+// reason.
+func (a *udpAssoc) dialFailed(gen context.Context, o flow.Open, err error) {
+	a.mu.Lock()
+	closed, reason := a.closed, a.reason
+	a.mu.Unlock()
+	if closed {
+		a.st.cfg.Flows.Failed(o, reason, "")
+		return
+	}
+	a.st.reportDialFailure(gen, o, err)
+}
+
+// setUp stores the upstream socket and opens the flow record; it returns
+// false (and closes up) if the association was closed while dialing, in
+// which case the flow is reported as never opened, with the close reason.
+func (a *udpAssoc) setUp(up net.Conn, o flow.Open) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
 		_ = up.Close()
+		a.st.cfg.Flows.Failed(o, a.reason, "")
 		return false
 	}
 	a.up = up
+	a.rec = a.st.cfg.Flows.Open(o)
 	return true
 }
 
 // pump copies datagrams from src to dst until an error or the idle timeout,
 // then closes the association (which also ends the other direction).
-func (a *udpAssoc) pump(dst, src net.Conn, counter *atomic.Int64) {
-	defer a.close()
+func (a *udpAssoc) pump(dst, src net.Conn, total *atomic.Int64, count func(int)) {
+	reason := flow.ReasonError
+	defer func() { a.close(reason) }()
 	bp := getBuf()
 	defer putBuf(bp)
 	buf := *bp
@@ -136,7 +172,11 @@ func (a *udpAssoc) pump(dst, src net.Conn, counter *atomic.Int64) {
 	for {
 		n, err := src.Read(buf)
 		if err != nil {
-			if !a.keepGoing(src, err) {
+			goOn, idle := a.keepGoing(src, err)
+			if !goOn {
+				if idle {
+					reason = flow.ReasonIdle
+				}
 				return
 			}
 			continue
@@ -145,39 +185,46 @@ func (a *udpAssoc) pump(dst, src net.Conn, counter *atomic.Int64) {
 		if _, err := dst.Write(buf[:n]); err != nil && !errors.Is(err, syscall.ECONNREFUSED) {
 			return
 		}
-		counter.Add(int64(n))
+		total.Add(int64(n))
+		count(n)
 	}
 }
 
-// keepGoing decides whether a read error ends the association. ICMP port
-// unreachable reported on the connected upstream socket is ignored. On a
-// deadline the association ends only if neither direction has seen traffic
-// for the whole idle timeout; otherwise the deadline is moved forward.
-func (a *udpAssoc) keepGoing(src net.Conn, err error) bool {
+// keepGoing decides whether a read error ends the association (idle tells
+// whether it ended for the idle timeout). ICMP port unreachable reported
+// on the connected upstream socket is ignored. On a deadline the
+// association ends only if neither direction has seen traffic for the
+// whole idle timeout; otherwise the deadline is moved forward.
+func (a *udpAssoc) keepGoing(src net.Conn, err error) (goOn, idle bool) {
 	if errors.Is(err, syscall.ECONNREFUSED) {
-		return true
+		return true, false
 	}
 	var ne net.Error
 	if !errors.As(err, &ne) || !ne.Timeout() {
-		return false
+		return false, false
 	}
 	remaining := a.timeout - time.Duration(a.st.now()-a.lastActive.Load())
 	if remaining <= 0 {
-		return false
+		return false, true
 	}
-	return src.SetReadDeadline(time.Now().Add(remaining)) == nil
+	return src.SetReadDeadline(time.Now().Add(remaining)) == nil, false
 }
 
-// close ends the association. Safe to call concurrently and more than once.
-func (a *udpAssoc) close() {
+// close ends the association with reason (the first cause wins) and
+// closes its flow record. Safe to call concurrently and more than once.
+func (a *udpAssoc) close(reason flow.Reason) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.closed {
+		a.mu.Unlock()
 		return
 	}
 	a.closed = true
+	a.reason = reason
 	_ = a.app.Close()
 	if a.up != nil {
 		_ = a.up.Close()
 	}
+	rec := a.rec
+	a.mu.Unlock()
+	rec.Close(reason, "")
 }

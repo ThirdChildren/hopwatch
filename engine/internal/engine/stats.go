@@ -31,6 +31,14 @@ type Stats struct {
 	NetworkChanges int64        `json:"networkChanges"`
 	Goroutines     int64        `json:"goroutines"`
 	GoHeapBytes    int64        `json:"goHeapBytes"`
+
+	// Added in M1-P3 (api.2).
+	// FlowsOpened counts the flows reported with flow_open, failed dials
+	// included; UIDUnknown those with UID -1; EventsDropped the events
+	// discarded because the queue was full (it must stay 0).
+	FlowsOpened   int64 `json:"flowsOpened"`
+	UIDUnknown    int64 `json:"uidUnknown"`
+	EventsDropped int64 `json:"eventsDropped"`
 }
 
 // DialErrorsBy splits Stats.DialErrors by cause; the fields add up to it.

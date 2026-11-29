@@ -19,6 +19,8 @@ func TestStatsJSONKeys(t *testing.T) {
 		"udpDropped", "nonUnicastDropped",
 		// M1-P2 (compatible addition)
 		"dialErrorsV4", "dialErrorsV6", "networkChanges", "goroutines", "goHeapBytes",
+		// M1-P3 (api.2)
+		"flowsOpened", "uidUnknown", "eventsDropped",
 	}
 	wantBy := []string{"refused", "timeout", "unreachable", "permission", "other"}
 	var got map[string]json.RawMessage
@@ -58,6 +60,7 @@ func TestStatsJSONValues(t *testing.T) {
 		UptimeMs: 120000, BytesDown: 8388608, ProtectErrors: 1,
 		DialErrors: 4, DialErrorsV6: 4, DialErrorsBy: DialErrorsBy{Unreachable: 3, Permission: 1},
 		NetworkChanges: 1, Goroutines: 57, GoHeapBytes: 7340032,
+		FlowsOpened: 534, UIDUnknown: 2, EventsDropped: 1,
 	}
 	var got Stats
 	if err := json.Unmarshal([]byte(s.JSON()), &got); err != nil {

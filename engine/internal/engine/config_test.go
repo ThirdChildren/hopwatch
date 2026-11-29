@@ -5,6 +5,7 @@ package engine
 import (
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,7 +22,7 @@ func TestParseConfigDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig(%q): unexpected error: %v", in, err)
 		}
-		if got != DefaultConfig() {
+		if !got.Equal(DefaultConfig()) {
 			t.Errorf("ParseConfig(%q) = %+v, want defaults %+v", in, got, DefaultConfig())
 		}
 	}
@@ -38,8 +39,8 @@ func TestParseConfigValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := Config{MTU: 1400, LogLevel: "debug", BatchIntervalMs: 250}
-	if got != want {
+	want := Config{MTU: 1400, LogLevel: "debug", BatchIntervalMs: 250, FlowUpdateIntervalMs: DefaultFlowUpdateIntervalMs}
+	if !got.Equal(want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	if got.SlogLevel() != slog.LevelDebug {
@@ -54,7 +55,7 @@ func TestParseConfigPartialKeepsDefaults(t *testing.T) {
 	}
 	want := DefaultConfig()
 	want.MTU = 1280
-	if got != want {
+	if !got.Equal(want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
@@ -64,30 +65,148 @@ func TestParseConfigNullValueKeepsDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != DefaultConfig() {
+	if !got.Equal(DefaultConfig()) {
 		t.Errorf("got %+v, want defaults", got)
 	}
 }
 
 func TestParseConfigIgnoresUnknownKeys(t *testing.T) {
-	// The full example from docs/ENGINE_API.md, including keys that belong to
-	// later API levels, must be accepted by an api.1 engine.
-	in := `{
-	  "dnsUpstream": "system|1.1.1.1|9.9.9.9|doh:https://dns.quad9.net/dns-query",
-	  "fakeDns": "10.111.222.2",
-	  "mtu": 1500,
-	  "probes": { "passiveRtt": true, "activeRtt": false, "traceroute": "off|manual|auto", "allowDirectWithUpstream": false },
+	// The full example from docs/ENGINE_API.md, with keys that belong to
+	// later steps (dnsUpstream, dotServer, dnsFallback: M1-P5c) or later
+	// milestones (probes), must be accepted.
+	in := `{ "mtu": 1500, "logLevel": "warn", "batchIntervalMs": 500,
+	  "fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1", "fe80::1%wlan0"],
+	  "dnsUpstream": "dot", "dnsFallback": "none",
+	  "dotServer": {"name": "dns.quad9.net", "addrs": ["9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"]},
 	  "flowUpdateIntervalMs": 5000,
-	  "batchIntervalMs": 500,
-	  "logLevel": "warn",
+	  "probes": { "passiveRtt": true, "activeRtt": false, "traceroute": "off", "allowDirectWithUpstream": false },
 	  "someFutureKey": [1, 2, {"x": null}]
 	}`
 	got, err := ParseConfig(in)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != DefaultConfig() {
-		t.Errorf("got %+v, want %+v", got, DefaultConfig())
+	want := DefaultConfig()
+	want.FakeDNS = "10.111.222.2"
+	want.DNSServers = []string{"192.0.2.1", "fe80::1%wlan0"}
+	if !got.Equal(want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestParseConfigFlowUpdateIntervalRange(t *testing.T) {
+	for _, tt := range []struct {
+		ms      string
+		wantErr bool
+	}{
+		{"999", true}, {"1000", false}, {"5000", false}, {"60000", false}, {"60001", true}, {"0", true},
+	} {
+		got, err := ParseConfig(`{"flowUpdateIntervalMs": ` + tt.ms + `}`)
+		if (err != nil) != tt.wantErr {
+			t.Errorf("flowUpdateIntervalMs %s: err = %v, wantErr %v", tt.ms, err, tt.wantErr)
+		}
+		if err == nil && strconv.Itoa(got.FlowUpdateIntervalMs) != tt.ms {
+			t.Errorf("flowUpdateIntervalMs %s: got %d", tt.ms, got.FlowUpdateIntervalMs)
+		}
+	}
+}
+
+func TestParseConfigFakeDNS(t *testing.T) {
+	for _, ok := range []string{"10.111.222.2", "192.0.2.53", "100.64.0.1"} {
+		if _, err := ParseConfig(`{"fakeDns": "` + ok + `"}`); err != nil {
+			t.Errorf("fakeDns %q: unexpected error %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"fd00::2", "::ffff:10.0.0.2", "0.0.0.0", "127.0.0.1", "224.0.0.1",
+		"255.255.255.255", "169.254.1.1", "dns.example", "10.111.222.2:53", " 10.111.222.2", "010.1.1.1"} {
+		_, err := ParseConfig(`{"fakeDns": "` + bad + `"}`)
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("fakeDns %q: err = %v, want ErrInvalidConfig", bad, err)
+		} else if strings.Contains(err.Error(), bad) {
+			t.Errorf("fakeDns %q: error echoes the value: %v", bad, err)
+		}
+	}
+	if _, err := ParseConfig(`{"fakeDns": 3}`); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("fakeDns 3: err = %v, want ErrInvalidConfig", err)
+	}
+}
+
+func TestParseConfigDNSServers(t *testing.T) {
+	got, err := ParseConfig(`{"dnsServers": ["192.0.2.1", "2001:db8::53", "fe80::1%wlan0", "fe80::2%3", "10.0.0.1"]}`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got.DNSServers) != 5 {
+		t.Errorf("DNSServers = %v", got.DNSServers)
+	}
+	eight := `["1.1.1.1","1.1.1.2","1.1.1.3","1.1.1.4","1.1.1.5","1.1.1.6","1.1.1.7","1.1.1.8"]`
+	if _, err := ParseConfig(`{"dnsServers": ` + eight + `}`); err != nil {
+		t.Errorf("8 servers: unexpected error %v", err)
+	}
+	for _, bad := range []string{
+		`["1.1.1.1","1.1.1.2","1.1.1.3","1.1.1.4","1.1.1.5","1.1.1.6","1.1.1.7","1.1.1.8","1.1.1.9"]`,
+		`["dns.example"]`, `["192.0.2.1:53"]`, `["0.0.0.0"]`, `["::"]`, `["ff02::fb"]`, `["224.0.0.251"]`,
+		`["255.255.255.255"]`, `["fe80::1%"]`, `["fe80::1%` + strings.Repeat("x", 65) + `"]`, `[""]`,
+		`["192.0.2.1", 5]`, `"192.0.2.1"`, `{"a": 1}`,
+	} {
+		_, err := ParseConfig(`{"dnsServers": ` + bad + `}`)
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("dnsServers %s: err = %v, want ErrInvalidConfig", bad, err)
+		}
+	}
+	for _, empty := range []string{`[]`, `null`} {
+		got, err := ParseConfig(`{"dnsServers": ` + empty + `}`)
+		if err != nil || len(got.DNSServers) != 0 {
+			t.Errorf("dnsServers %s = (%v, %v), want empty", empty, got.DNSServers, err)
+		}
+	}
+}
+
+func TestApplyUpdate(t *testing.T) {
+	base := DefaultConfig()
+	base.FakeDNS = "10.111.222.2"
+	base.DNSServers = []string{"192.0.2.1"}
+
+	// Only the accepted keys change; the others are ignored.
+	got, err := base.ApplyUpdate(`{"dnsServers": ["2001:db8::53"], "flowUpdateIntervalMs": 2000,
+	  "mtu": 9000, "logLevel": "debug", "fakeDns": "", "batchIntervalMs": 50, "dnsUpstream": "dot"}`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := base
+	want.DNSServers = []string{"2001:db8::53"}
+	want.FlowUpdateIntervalMs = 2000
+	if !got.Equal(want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	// A missing or null key keeps the current value.
+	for _, in := range []string{``, `{}`, `null`, `{"dnsServers": null}`, `{"flowUpdateIntervalMs": null}`} {
+		got, err := base.ApplyUpdate(in)
+		if err != nil || !got.Equal(base) {
+			t.Errorf("ApplyUpdate(%q) = (%+v, %v), want the base config", in, got, err)
+		}
+	}
+	// An empty list clears the servers.
+	if got, err := base.ApplyUpdate(`{"dnsServers": []}`); err != nil || len(got.DNSServers) != 0 {
+		t.Errorf("empty dnsServers = (%v, %v)", got.DNSServers, err)
+	}
+	// Invalid values: error, config unchanged.
+	for _, in := range []string{`{"flowUpdateIntervalMs": 10}`, `{"dnsServers": ["x"]}`,
+		`{"dnsServers": ["192.0.2.9"], "flowUpdateIntervalMs": 0}`, `{`, `[]`,
+		`{"pad": "` + strings.Repeat("x", maxConfigBytes) + `"}`} {
+		got, err := base.ApplyUpdate(in)
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("ApplyUpdate(%.40q): err = %v, want ErrInvalidConfig", in, err)
+		}
+		if !got.Equal(base) {
+			t.Errorf("ApplyUpdate(%.40q) changed the config: %+v", in, got)
+		}
+	}
+	// The result does not alias the input.
+	upd, _ := base.ApplyUpdate(`{"dnsServers": ["192.0.2.7"]}`)
+	upd.DNSServers[0] = "192.0.2.8"
+	if base.DNSServers[0] != "192.0.2.1" {
+		t.Error("ApplyUpdate aliases the slices")
 	}
 }
 
@@ -186,6 +305,7 @@ func TestParseConfigTooLarge(t *testing.T) {
 
 func FuzzParseConfig(f *testing.F) {
 	f.Add(`{"mtu": 1500, "logLevel": "warn", "batchIntervalMs": 500}`)
+	f.Add(`{"fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1", "fe80::1%wlan0"], "flowUpdateIntervalMs": 5000}`)
 	f.Add(`{}`)
 	f.Add(`[`)
 	f.Fuzz(func(t *testing.T, in string) {
@@ -198,6 +318,14 @@ func FuzzParseConfig(f *testing.F) {
 		}
 		if verr := cfg.Validate(); verr != nil {
 			t.Fatalf("ParseConfig returned an invalid config: %v", verr)
+		}
+		// UpdateConfig with the same input never yields an invalid config.
+		next, uerr := cfg.ApplyUpdate(in)
+		if uerr != nil && !errors.Is(uerr, ErrInvalidConfig) {
+			t.Fatalf("ApplyUpdate error does not wrap ErrInvalidConfig: %v", uerr)
+		}
+		if verr := next.Validate(); verr != nil {
+			t.Fatalf("ApplyUpdate returned an invalid config: %v", verr)
 		}
 	})
 }

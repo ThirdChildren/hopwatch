@@ -4,6 +4,7 @@
 # Every new line requires a licence check in docs/DATA_SOURCES.md.
 # Format: <import path> <module>@<version> (the engine module has no version).
 github.com/ThirdChildren/hopwatch/engine/internal/engine github.com/ThirdChildren/hopwatch/engine@
+github.com/ThirdChildren/hopwatch/engine/internal/flow github.com/ThirdChildren/hopwatch/engine@
 github.com/ThirdChildren/hopwatch/engine/internal/stack github.com/ThirdChildren/hopwatch/engine@
 github.com/ThirdChildren/hopwatch/engine/internal/tun github.com/ThirdChildren/hopwatch/engine@
 github.com/ThirdChildren/hopwatch/engine/internal/upstream github.com/ThirdChildren/hopwatch/engine@
