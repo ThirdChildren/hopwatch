@@ -121,7 +121,7 @@ jobs:
   # memory). So the only steps before publishing are the pinned GitHub
   # checkout action and that script, as already merged on main.
   # The publishing step only adds: it creates the release geodata-<DB-IP
-  # month of the lock> if it is missing and uploads the missing assets; an
+  # month of the lock>, as a prerelease, if it is missing and uploads the missing assets; an
   # existing asset with other content fails the job. Never --clobber, never a
   # deletion.
   geodata-mirror:
@@ -221,7 +221,10 @@ jobs:
           if [[ "$view_rc" -eq 0 ]]; then
             echo "release $tag exists"
           elif [[ "$view" == *"release not found"* ]]; then
-            gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
+            # A prerelease, so that GitHub never shows a dataset mirror as
+            # the latest release of the project (--latest=false alone is not
+            # enough while every v* release is a prerelease).
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "Datasets $month (mirror of data/geodata.lock)" --notes-file "$notes"
             echo "release $tag created"
           else
