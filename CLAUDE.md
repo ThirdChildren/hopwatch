@@ -231,6 +231,27 @@ Flusso tipico: `architect` (piano) → `go-engine` / `android-app` / `geo-map` /
 
 ---
 
+## Procedura per i passi paralleli
+
+Quando il piano di una milestone apre più passi indipendenti, la sessione principale li affida ad agenti in background. Proprietà dei file e ordine dei passi stanno nel piano (`docs/plans/M<N>.md`, §6.1 in M1).
+
+**Agenti (uno per passo)**
+- Lanciati in background con `isolation: "worktree"`, sul branch `m<N>/p<X>` (per esempio `m1/p4`) partito dal `main` corrente; ogni target che compila il motore riceve `ENGINE_STAGE=/var/tmp/hopwatch-build-p<X>/engine` (copie separate, su disco). Gradle home dell'utente condivisa; mai `make deps-checksums` fuori da `main`.
+- Non toccano `docs/plans/`, `docs/DECISIONS.md` e `CLAUDE.md`. Le proposte di ADR e di aggiornamento di §13 vanno nel resoconto finale come testo pronto da incollare, **senza numero** (lo assegna la sessione principale al merge). Lo stesso vale per i testi degli altri documenti che il piano riserva alla sessione principale (in M1: `ENGINE_API.md`, `DATA_MODEL.md`, `DATA_SOURCES.md`, schede, `THREAT_MODEL.md`, `GRAPHENEOS.md`).
+- `Makefile`, `.github/workflows/*` e `.gitignore` si modificano solo se necessario, con modifiche piccole ed elencate nel resoconto.
+- Prima di finire: `make ci` verde nel worktree (con il proprio `ENGINE_STAGE`), commit sul branch (Conventional Commits, inglese, senza trailer). Niente push, niente merge.
+
+**Sessione principale (resta su `main`)**
+1. Le revisioni previste dal piano per il passo (`privacy-reviewer`, `test-engineer`, `geo-map`, …) si fanno sul branch, **prima del merge**; le correzioni dei finding bloccanti si committano sul branch.
+2. Merge squash uno alla volta, nell'ordine che dà meno conflitti; il branch successivo si ribasa su `main` con `make ci` verde nel suo worktree.
+3. ADR solo in coda a `docs/DECISIONS.md`, con Edit (mai riscrivere il file), con il prossimo numero libero; dopo ogni modifica si verifica la sequenza:
+   `grep -o '^## ADR-[0-9]\+' docs/DECISIONS.md | awk -F- '$2+0 != NR {print "fuori sequenza: " $0; exit 1}'`
+4. `make ci` verde su `main`, push, CI di GitHub verde (`gh run watch <id> --exit-status`).
+5. Pulizia: `git worktree remove <percorso>`, `git branch -D m<N>/p<X>`, `rm -rf /var/tmp/hopwatch-build-p<X>`.
+6. §13 del piano aggiornata (stato, ADR assegnate, finding aperti, prossimo passo).
+
+---
+
 ## Convenzioni
 
 - **Lingua**: `README.md` e ogni nuova documentazione rivolta all'esterno sono in **inglese**. `docs/`, `CLAUDE.md` e `.claude/agents/` sono versionati e possono restare in italiano (ADR-021). Solo `.claude/settings.local.json` resta fuori dal repository. Stringhe UI in **italiano** (`values/strings.xml`, predisporre `values-en`). Identificatori, commenti nel codice e commit in **inglese**.
