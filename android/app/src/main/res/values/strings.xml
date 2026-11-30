@@ -24,6 +24,18 @@
     <string name="home_vpn_network_denied">Il permesso Rete di HopWatch è revocato: senza rete il motore non può inoltrare il traffico delle altre app. Concedilo nelle impostazioni dell\'app.</string>
     <string name="home_vpn_local_network_denied">Il permesso \"Dispositivi nelle vicinanze\" (rete locale) non è concesso: con HopWatch attivo nessuna app raggiunge i dispositivi della rete locale (router, stampanti, TV). Internet funziona.</string>
     <string name="home_vpn_open_app_settings">Apri le impostazioni dell\'app</string>
+    <string name="home_vpn_stop_ignored">HopWatch non si è fermato: \"VPN sempre attiva\" è impostata e Android non lo riavvierebbe, lasciando il telefono senza la VPN. Per fermarlo disattiva prima \"VPN sempre attiva\" nelle impostazioni VPN.</string>
+    <string name="home_vpn_lockdown_force_stop">Dopo un\'interruzione forzata (\"Forza interruzione\" nelle impostazioni dell\'app) Android non riavvia la VPN: il telefono resta senza rete finché non apri HopWatch.</string>
+    <string name="home_vpn_open_vpn_settings">Apri impostazioni VPN</string>
+
+    <!-- Debug build banner (ADR-052) -->
+    <string name="home_debug_banner">Build di debug: i dati sono leggibili via adb. Non usarla per la registrazione di riferimento.</string>
+
+    <!-- Explanation shown before the ACCESS_LOCAL_NETWORK request -->
+    <string name="local_network_rationale_title">Accesso alla rete locale</string>
+    <string name="local_network_rationale_text">Con HopWatch attivo le connessioni di tutte le app passano dal suo motore: senza questo permesso nessuna app raggiunge i dispositivi della rete locale (router, stampanti, TV) finché la VPN è attiva. Internet funziona comunque.\n\nAndroid lo chiama \"Dispositivi nelle vicinanze\" e parla di posizione relativa dei dispositivi vicini: HopWatch non localizza nulla e non usa la posizione.</string>
+    <string name="local_network_rationale_continue">Continua</string>
+    <string name="local_network_rationale_not_now">Non ora</string>
 
     <!-- VPN errors -->
     <string name="vpn_error_consent">La VPN è stata chiusa: il consenso è stato revocato o un\'altra app VPN ha preso il suo posto.</string>

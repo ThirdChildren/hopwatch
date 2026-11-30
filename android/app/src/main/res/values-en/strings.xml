@@ -21,6 +21,18 @@
     <string name="home_vpn_network_denied">The Network permission of HopWatch is revoked: without network access the engine cannot forward the traffic of other apps. Grant it in the app settings.</string>
     <string name="home_vpn_local_network_denied">The \"Nearby devices\" (local network) permission is not granted: while HopWatch is on no app can reach devices on the local network (router, printers, TVs). The internet works.</string>
     <string name="home_vpn_open_app_settings">Open app settings</string>
+    <string name="home_vpn_stop_ignored">HopWatch did not stop: \"Always-on VPN\" is set and Android would not restart it, leaving the phone without the VPN. To stop it, first turn off \"Always-on VPN\" in the VPN settings.</string>
+    <string name="home_vpn_lockdown_force_stop">After a force stop (\"Force stop\" in the app settings) Android does not restart the VPN: the phone has no network until you open HopWatch.</string>
+    <string name="home_vpn_open_vpn_settings">Open VPN settings</string>
+
+    <!-- Debug build banner (ADR-052) -->
+    <string name="home_debug_banner">Debug build: the data can be read over adb. Do not use it for the reference recording.</string>
+
+    <!-- Explanation shown before the ACCESS_LOCAL_NETWORK request -->
+    <string name="local_network_rationale_title">Local network access</string>
+    <string name="local_network_rationale_text">While HopWatch is on, the connections of every app go through its engine: without this permission no app can reach devices on the local network (router, printers, TVs) while the VPN is on. The internet works anyway.\n\nAndroid calls it \"Nearby devices\" and mentions the relative position of nearby devices: HopWatch locates nothing and does not use your location.</string>
+    <string name="local_network_rationale_continue">Continue</string>
+    <string name="local_network_rationale_not_now">Not now</string>
 
     <string name="vpn_error_consent">The VPN was closed: the consent was revoked or another VPN app took over.</string>
     <string name="vpn_error_network_permission">The VPN did not start: the Network permission of HopWatch is revoked.</string>

@@ -15,10 +15,13 @@ sealed interface VpnState {
     /**
      * Forwarding. [alwaysOn] and [lockdown] come from `VpnService.isAlwaysOn()`
      * and `isLockdownEnabled()` (API 29), only readable by the running service.
+     * [stopIgnored]: a Stop (from a stale Home or notification) was ignored
+     * because always-on is set (ADR-038); the Home explains why.
      */
     data class On(
         val alwaysOn: Boolean,
         val lockdown: Boolean,
+        val stopIgnored: Boolean = false,
     ) : VpnState
 
     /** Engine stop in progress (at most a few seconds). */
@@ -42,7 +45,17 @@ fun VpnState.refreshedFlags(
 ): VpnState.On? =
     (this as? VpnState.On)
         ?.takeIf { it.alwaysOn != alwaysOn || it.lockdown != lockdown }
-        ?.copy(alwaysOn = alwaysOn, lockdown = lockdown)
+        // Without always-on a Stop is no longer ignored: the explanation goes.
+        ?.let { it.copy(alwaysOn = alwaysOn, lockdown = lockdown, stopIgnored = it.stopIgnored && alwaysOn) }
+
+/**
+ * The running state after a Stop was ignored because always-on is set, or
+ * null when there is nothing to change (not on, not always-on, already shown).
+ */
+fun VpnState.withStopIgnored(): VpnState.On? =
+    (this as? VpnState.On)
+        ?.takeIf { it.alwaysOn && !it.stopIgnored }
+        ?.copy(stopIgnored = true)
 
 enum class VpnError {
     /** `VpnService.prepare()` asks for consent again (revoked, or another VPN app took over). */
@@ -67,7 +80,7 @@ enum class VpnError {
     ENGINE_FAILED,
 }
 
-/** Process-wide holder (no DI in M0, docs/plans/M0.md §2). */
+/** Process-wide holder, in [dev.hopwatch.AppGraph] (ADR-049). */
 class VpnStateHolder {
     private val _state = MutableStateFlow<VpnState>(VpnState.Off)
     val state: StateFlow<VpnState> = _state.asStateFlow()

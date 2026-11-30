@@ -33,16 +33,26 @@ public object GomobileEngineBinding : EngineBinding {
         goCall { Mobile.onNetworkChanged() }
     }
 
+    override fun updateConfig(configJson: String) {
+        goCall { Mobile.updateConfig(configJson) }
+    }
+
+    override fun loadGeoDb(
+        kind: String,
+        path: String,
+    ): String = goCall { Mobile.loadGeoDB(kind, path) }
+
+    override fun lookupGeo(ipsJson: String): String = Mobile.lookupGeo(ipsJson)
+
     override fun stats(): String = Mobile.stats()
 
     // gomobile maps every Go error to a checked java.lang.Exception.
-    private inline fun goCall(block: () -> Unit) {
+    private inline fun <T> goCall(block: () -> T): T =
         try {
             block()
         } catch (e: Exception) {
             throw EngineException(e.message, e)
         }
-    }
 
     private class ControllerAdapter(
         private val delegate: EngineController,

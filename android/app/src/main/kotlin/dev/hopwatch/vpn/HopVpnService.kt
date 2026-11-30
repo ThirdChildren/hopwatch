@@ -31,9 +31,10 @@ import java.io.FileDescriptor
 import java.io.PrintWriter
 
 /**
- * Minimal VPN of M0 (docs/plans/M0.md, P6): a TUN with default routes for
- * IPv4 and IPv6 handed to the Go engine, which forwards every TCP/UDP flow
- * through protected sockets. No analysis yet.
+ * The VPN (docs/plans/M0.md, P6; docs/plans/M1.md, P7a): a TUN with default
+ * routes for IPv4 and IPv6 handed to the Go engine, which forwards every
+ * TCP/UDP flow through protected sockets and reports the flows as events
+ * (api.2, consumed by [dev.hopwatch.core.engine.EngineClient]).
  *
  * Lifecycle (main thread):
  * - start: [ACTION_START] from the app, or `android.net.VpnService` from the
@@ -80,9 +81,10 @@ class HopVpnService : VpnService() {
             ACTION_STOP -> {
                 // The Stop shown by a stale Home or notification (ADR-038): with
                 // always-on the system does not restart a stopped VPN, it only
-                // says "Disconnected from always-on VPN". It is turned off in Settings.
+                // says "Disconnected from always-on VPN". It is turned off in
+                // Settings: the Home explains it and links there.
                 refreshFlags()
-                if (!isAlwaysOn()) stopVpn(VpnState.Off)
+                if (isAlwaysOn()) markStopIgnored() else stopVpn(VpnState.Off)
             }
             ACTION_REFRESH -> if (session == null) stopSelf(startId) else refreshFlags()
             // ACTION_START from the app, SERVICE_INTERFACE from always-on VPN.
@@ -118,9 +120,11 @@ class HopVpnService : VpnService() {
 
     /**
      * `adb shell dumpsys activity service dev.hopwatch/.vpn.HopVpnService`:
-     * VPN state and engine counters (A11 in docs/plans/M0.md: protectErrors,
-     * dialErrors). Counters only, never addresses or app names. dumpsys needs
-     * the DUMP permission (adb shell), and runs on a binder thread.
+     * VPN state, engine counters (A11 in docs/plans/M0.md; the api.2 fields
+     * of docs/ENGINE_API.md, `Stats()`), the event pipeline and the events
+     * received by type. Counters only, never addresses, domains or app
+     * names: it also works on release builds, where `run-as` does not.
+     * dumpsys needs the DUMP permission (adb shell), and runs on a binder thread.
      */
     override fun dump(
         fd: FileDescriptor?,
@@ -129,8 +133,11 @@ class HopVpnService : VpnService() {
     ) {
         writer.println("state: ${graph.vpnState.state.value}")
         writer.println("engine: ${graph.engineClient.state.value}")
+        writer.println("debuggable: ${graph.debuggable}")
         val stats = runBlocking { withTimeoutOrNull(DUMP_TIMEOUT_MS) { graph.engineClient.stats() } }
         writer.println("stats: $stats")
+        writer.println("pipeline: ${graph.engineClient.pipelineStats()}")
+        writer.println("events: ${graph.eventCounters.snapshot()}")
     }
 
     private fun startVpn(fromApp: Boolean) {
@@ -152,8 +159,8 @@ class HopVpnService : VpnService() {
     }
 
     private suspend fun runSession() {
-        val result =
-            graph.engineClient.start(EngineConfig(mtu = tunConfig.mtu), controller, ::establishTun)
+        val config = EngineConfig.forBuild(debuggable = graph.debuggable, mtu = tunConfig.mtu)
+        val result = graph.engineClient.start(config, controller, ::establishTun)
         val runId =
             when (result) {
                 is StartResult.Started -> result.runId
@@ -231,6 +238,13 @@ class HopVpnService : VpnService() {
                 .refreshedFlags(isAlwaysOn(), isLockdownEnabled()) ?: return
         graph.vpnState.set(updated)
         graph.notifications.showStatus(showStopAction = !updated.alwaysOn)
+    }
+
+    /** Always-on is set, so the Stop was not followed (ADR-038): the Home says why. */
+    private fun markStopIgnored() {
+        graph.vpnState.state.value
+            .withStopIgnored()
+            ?.let(graph.vpnState::set)
     }
 
     private fun finishWithoutEngine(

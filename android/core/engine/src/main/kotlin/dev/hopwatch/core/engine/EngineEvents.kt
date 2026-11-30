@@ -4,23 +4,26 @@ package dev.hopwatch.core.engine
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** An event delivered through [EngineEventSink.onEvents]. */
+/**
+ * An event delivered through [EngineEventSink.onEvents] (docs/ENGINE_API.md,
+ * "Eventi", api.2). These types are the wire format of the API; the domain
+ * models live in `:core:model`.
+ */
 public sealed interface EngineEvent {
-    /** An event type this app version does not know yet (added by a later milestone). */
-    public data class Unknown(
-        public val type: String,
-    ) : EngineEvent
+    /** Milliseconds since the Unix epoch (UTC). */
+    public val ts: Long
 }
 
-/** `engine_error` event (docs/ENGINE_API.md). With [fatal] the VPN must stop. */
+/** `engine_error` event. With [fatal] the engine has already stopped itself and the VPN must stop. */
 @Serializable
 public data class EngineError(
-    public val ts: Long,
+    override val ts: Long,
     @SerialName("code") public val rawCode: String,
     public val fatal: Boolean = false,
     public val msg: String = "",
@@ -45,12 +48,219 @@ public enum class EngineErrorCode(
     }
 }
 
+/**
+ * One side of a flow as written by the engine: `203.0.113.53:443` or
+ * `[2001:db8::1]:443` (IPv6 in brackets, optionally with a `%zone`). [ip] is
+ * kept as the literal text: it is never resolved.
+ */
+public data class FlowEndpoint(
+    public val ip: String,
+    public val port: Int,
+) {
+    public companion object {
+        private const val MAX_PORT = 65_535
+
+        /** Returns null unless [raw] is `ip:port` or `[ip]:port` with a port in 0..65535. */
+        public fun parse(raw: String): FlowEndpoint? {
+            val colon = raw.lastIndexOf(':')
+            if (colon <= 0 || colon == raw.length - 1) return null
+            val port = raw.substring(colon + 1).takeIf { p -> p.all { it in '0'..'9' } && p.length <= 5 }
+            val portValue = port?.toInt()?.takeIf { it <= MAX_PORT } ?: return null
+            val host = raw.substring(0, colon)
+            val ip =
+                if (host.startsWith('[')) {
+                    if (!host.endsWith(']') || host.length < 3) return null
+                    host.substring(1, host.length - 1).takeIf { ':' in it }
+                } else {
+                    host.takeIf { ':' !in it && '[' !in it && ']' !in it }
+                } ?: return null
+            if (ip.any { it.isWhitespace() }) return null
+            return FlowEndpoint(ip, portValue)
+        }
+    }
+}
+
+/** Where the flow name comes from (`domainSrc`). Priority: SNI > HTTP > DNS. */
+public enum class DomainSource(
+    internal val wire: String,
+) {
+    SNI("sni"),
+    HTTP("http"),
+    DNS("dns"),
+    NONE("none"),
+
+    /** A source added by a later milestone (`quic` in M2). */
+    UNKNOWN(""),
+    ;
+
+    internal companion object {
+        fun fromWire(value: String): DomainSource = entries.firstOrNull { it != UNKNOWN && it.wire == value } ?: UNKNOWN
+    }
+}
+
+/** `reason` of `flow_close`. Kotlin adds `lost` itself (P8a); the engine never sends it. */
+public enum class FlowCloseReason(
+    internal val wire: String,
+) {
+    FIN("fin"),
+    RST("rst"),
+    IDLE("idle"),
+    NETWORK_CHANGE("network_change"),
+    STOP("stop"),
+    ERROR("error"),
+    DIAL_FAILED("dial_failed"),
+    UNKNOWN(""),
+    ;
+
+    internal companion object {
+        fun fromWire(value: String): FlowCloseReason =
+            entries.firstOrNull { it != UNKNOWN && it.wire == value } ?: UNKNOWN
+    }
+}
+
+/** `geo` of a flow event; fields are absent when unknown. [acc]: `country` or `none` in M1. */
+@Serializable
+public data class FlowGeo(
+    public val cc: String? = null,
+    public val asn: Long? = null,
+    public val org: String? = null,
+    public val acc: String? = null,
+)
+
+/** `flow_open`: emitted after the upstream dial and before any byte of the flow. */
+@Serializable
+public data class FlowOpen(
+    /** `uint32`, unique within one engine run (`runId`). */
+    public val id: Long,
+    override val ts: Long,
+    /** 6 = TCP, 17 = UDP. */
+    public val proto: Int,
+    @SerialName("src") public val rawSrc: String,
+    @SerialName("dst") public val rawDst: String,
+    /** `getConnectionOwnerUid` result, -1 when unknown. */
+    public val uid: Int = UNKNOWN_UID,
+    public val domain: String? = null,
+    @SerialName("domainSrc") public val rawDomainSrc: String = "none",
+    public val alpn: String? = null,
+    public val ech: Boolean? = null,
+    public val geo: FlowGeo? = null,
+) : EngineEvent {
+    /** The app side of the flow in the TUN. */
+    @Transient
+    public val src: FlowEndpoint = requireNotNull(FlowEndpoint.parse(rawSrc)) { "bad src" }
+
+    /** The original destination. */
+    @Transient
+    public val dst: FlowEndpoint = requireNotNull(FlowEndpoint.parse(rawDst)) { "bad dst" }
+
+    public val domainSrc: DomainSource get() = DomainSource.fromWire(rawDomainSrc)
+
+    init {
+        requireFlowId(id)
+        require(proto in 0..MAX_PROTO) { "bad proto" }
+    }
+}
+
+/**
+ * `flow_update`: absolute counters (never deltas) and the metadata that
+ * changed since the previous event of the flow (null when unchanged).
+ */
+@Serializable
+public data class FlowUpdate(
+    public val id: Long,
+    override val ts: Long,
+    public val up: Long,
+    public val down: Long,
+    public val domain: String? = null,
+    @SerialName("domainSrc") public val rawDomainSrc: String? = null,
+    public val alpn: String? = null,
+    public val ech: Boolean? = null,
+    public val geo: FlowGeo? = null,
+) : EngineEvent {
+    public val domainSrc: DomainSource? get() = rawDomainSrc?.let(DomainSource::fromWire)
+
+    init {
+        requireFlowId(id)
+        requireCounters(up, down)
+    }
+}
+
+/** `flow_close`: final absolute counters. [err] is a `dialErrorsBy` class or `protect` with `dial_failed`. */
+@Serializable
+public data class FlowClose(
+    public val id: Long,
+    override val ts: Long,
+    public val up: Long,
+    public val down: Long,
+    @SerialName("reason") public val rawReason: String,
+    public val err: String? = null,
+) : EngineEvent {
+    public val reason: FlowCloseReason get() = FlowCloseReason.fromWire(rawReason)
+
+    init {
+        requireFlowId(id)
+        requireCounters(up, down)
+    }
+}
+
+/**
+ * `dns`: one per answer, from the fake DNS (`via: fake`) or observed on an
+ * app's UDP/53 flow (`via: passive`, with [flowId]). [uid] is only reliable
+ * for app UIDs (>= 10000, ADR-039 point 6).
+ */
+@Serializable
+public data class DnsEvent(
+    override val ts: Long,
+    public val qname: String,
+    public val qtype: String,
+    public val rcode: Int,
+    public val answers: List<String> = emptyList(),
+    public val ttl: Long? = null,
+    public val uid: Int = UNKNOWN_UID,
+    public val via: String,
+    /** `dot`, `network` or `fallback`; only with `via: fake` and `origin: resolver`. */
+    public val upstream: String? = null,
+    /** `resolver`, `engine` or `block` (ADR-051). */
+    public val origin: String,
+    @SerialName("ms") public val latencyMs: Long? = null,
+    public val flowId: Long? = null,
+) : EngineEvent {
+    init {
+        require(rcode >= 0) { "bad rcode" }
+        flowId?.let(::requireFlowId)
+    }
+}
+
+/** `events_dropped`: the engine queue was full and [n] events were discarded. */
+@Serializable
+public data class EventsDropped(
+    override val ts: Long,
+    public val n: Long,
+) : EngineEvent {
+    init {
+        require(n >= 0) { "bad n" }
+    }
+}
+
+private const val UNKNOWN_UID = -1
+private const val MAX_PROTO = 255
+private const val MAX_FLOW_ID = 0xFFFF_FFFFL
+
+private fun requireFlowId(id: Long) = require(id in 0..MAX_FLOW_ID) { "bad id" }
+
+private fun requireCounters(
+    up: Long,
+    down: Long,
+) = require(up >= 0 && down >= 0) { "bad counters" }
+
 /** Decoder for the batched payload passed to [EngineEventSink.onEvents]. */
 public object EngineEvents {
     /**
-     * Decodes a JSON array of events. Elements that are malformed are skipped,
-     * so one bad event never drops the rest of the batch. Returns an empty list
-     * if the payload itself is not a JSON array.
+     * Decodes a JSON array of events. Malformed elements are skipped, so one
+     * bad event never drops the rest of the batch; event types this app
+     * version does not know (added by later milestones, e.g. `dns_upstream`
+     * until P7c) are ignored. Returns an empty list if the payload itself is
+     * not a JSON array.
      */
     public fun decode(payload: ByteArray): List<EngineEvent> {
         val array =
@@ -65,11 +275,18 @@ public object EngineEvents {
     private fun decodeEvent(element: JsonElement): EngineEvent? {
         val obj = element as? JsonObject ?: return null
         val type = (obj["t"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
-        return try {
+        val serializer =
             when (type) {
-                "engine_error" -> EngineJson.decodeFromJsonElement(EngineError.serializer(), obj)
-                else -> EngineEvent.Unknown(type)
+                "flow_open" -> FlowOpen.serializer()
+                "flow_update" -> FlowUpdate.serializer()
+                "flow_close" -> FlowClose.serializer()
+                "dns" -> DnsEvent.serializer()
+                "events_dropped" -> EventsDropped.serializer()
+                "engine_error" -> EngineError.serializer()
+                else -> return null
             }
+        return try {
+            EngineJson.decodeFromJsonElement(serializer, obj)
         } catch (_: SerializationException) {
             null
         } catch (_: IllegalArgumentException) {

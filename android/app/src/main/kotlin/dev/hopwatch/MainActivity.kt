@@ -29,8 +29,9 @@ import kotlinx.coroutines.launch
 /**
  * Hosts the Compose UI and runs the effects that need an Activity: the VPN
  * consent dialog, the runtime permissions (POST_NOTIFICATIONS on API 33+,
- * ACCESS_LOCAL_NETWORK on API 37+) and the service intents
- * (docs/plans/M0.md, P6a: prepare → consent → permissions → startService). Decisions are taken by [HomeViewModel].
+ * ACCESS_LOCAL_NETWORK on API 37+, after the app's explanation), the service
+ * intents and the Settings pages (docs/plans/M0.md, P6a: prepare → consent →
+ * permissions → startService). Decisions are taken by [HomeViewModel].
  */
 class MainActivity : ComponentActivity() {
     // checkSelfPermission alone misses the GrapheneOS revocation (ADR-037).
@@ -48,9 +49,7 @@ class MainActivity : ComponentActivity() {
 
     private val vpnConsent =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val granted = result.resultCode == RESULT_OK
-            homeViewModel.onConsentResult(granted)
-            if (granted) requestPermissionsThenStart()
+            homeViewModel.onConsentResult(granted = result.resultCode == RESULT_OK)
         }
 
     // The VPN starts whatever the answer: without notifications it is silent,
@@ -86,7 +85,7 @@ class MainActivity : ComponentActivity() {
             HomeEffect.StartVpn -> {
                 val consent = VpnService.prepare(this)
                 if (consent == null) {
-                    requestPermissionsThenStart()
+                    homeViewModel.onConsentResult(granted = true)
                 } else {
                     try {
                         vpnConsent.launch(consent)
@@ -98,14 +97,18 @@ class MainActivity : ComponentActivity() {
             HomeEffect.StopVpn -> startService(vpnIntent(HopVpnService.ACTION_STOP))
             HomeEffect.RefreshVpn -> startService(vpnIntent(HopVpnService.ACTION_REFRESH))
             HomeEffect.OpenAppSettings -> openAppSettings()
+            HomeEffect.OpenVpnSettings -> openSettings(Intent(Settings.ACTION_VPN_SETTINGS))
+            is HomeEffect.RequestPermissions -> requestPermissionsThenStart(effect.includeLocalNetwork)
         }
     }
 
-    private fun requestPermissionsThenStart() {
+    private fun requestPermissionsThenStart(includeLocalNetwork: Boolean) {
         val missing =
             buildList {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
-                if (Build.VERSION.SDK_INT >= API_LOCAL_NETWORK_PERMISSION) add(PERMISSION_ACCESS_LOCAL_NETWORK)
+                if (includeLocalNetwork && Build.VERSION.SDK_INT >= API_LOCAL_NETWORK_PERMISSION) {
+                    add(PERMISSION_ACCESS_LOCAL_NETWORK)
+                }
             }.filterNot(::isGranted)
         if (missing.isEmpty()) startVpnService() else runtimePermissions.launch(missing.toTypedArray())
     }
@@ -122,8 +125,10 @@ class MainActivity : ComponentActivity() {
 
     /** GrapheneOS: the Network permission is toggled in the app details page. */
     private fun openAppSettings() {
-        val intent =
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+        openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
+
+    private fun openSettings(intent: Intent) {
         try {
             startActivity(intent)
         } catch (_: ActivityNotFoundException) {

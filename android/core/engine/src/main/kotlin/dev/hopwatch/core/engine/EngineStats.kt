@@ -4,7 +4,12 @@ package dev.hopwatch.core.engine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 
-/** Counters returned by [EngineBinding.stats] (docs/ENGINE_API.md, `Stats()` in api.1). */
+/**
+ * Counters returned by [EngineBinding.stats] (docs/ENGINE_API.md, `Stats()`
+ * in api.2). Fields the running engine does not send yet keep their default
+ * (the `dns*` ones arrive with P5a/P5b, `dot*` with P5c, `geo` with P6).
+ * Counters only: never addresses, domains or app names.
+ */
 @Serializable
 public data class EngineStats(
     public val uptimeMs: Long = 0,
@@ -18,6 +23,27 @@ public data class EngineStats(
     public val protectErrors: Long = 0,
     public val udpDropped: Long = 0,
     public val nonUnicastDropped: Long = 0,
+    public val dialErrorsV4: Long = 0,
+    public val dialErrorsV6: Long = 0,
+    public val dialErrorsBy: DialErrorsBy = DialErrorsBy(),
+    public val networkChanges: Long = 0,
+    public val goroutines: Long = 0,
+    public val goHeapBytes: Long = 0,
+    public val flowsOpened: Long = 0,
+    public val uidUnknown: Long = 0,
+    /** Events discarded because the engine queue was full: must stay 0 (ADR-040). */
+    public val eventsDropped: Long = 0,
+    public val dnsQueries: Long = 0,
+    public val dnsFailures: Long = 0,
+    public val dnsCacheEntries: Long = 0,
+    /** `off`, `idle`, `ok` or `failing`; null until the engine sends it (P5c). */
+    public val dotState: String? = null,
+    public val dotQueries: Long = 0,
+    public val dotFailures: Long = 0,
+    public val dotHandshakes: Long = 0,
+    public val dnsFallbacks: Long = 0,
+    /** Which GeoIP databases are loaded; null until the engine sends it (P6). */
+    public val geo: GeoDbStatus? = null,
 ) {
     public companion object {
         /** Returns null for malformed JSON or values of the wrong type. */
@@ -31,3 +57,20 @@ public data class EngineStats(
             }
     }
 }
+
+/** Failed dials by errno class; the classes add up to `dialErrors`. */
+@Serializable
+public data class DialErrorsBy(
+    public val refused: Long = 0,
+    public val timeout: Long = 0,
+    public val unreachable: Long = 0,
+    /** `EPERM`/`EACCES`: GrapheneOS Network permission or `ACCESS_LOCAL_NETWORK`. */
+    public val permission: Long = 0,
+    public val other: Long = 0,
+)
+
+@Serializable
+public data class GeoDbStatus(
+    public val country: Boolean = false,
+    public val asn: Boolean = false,
+)

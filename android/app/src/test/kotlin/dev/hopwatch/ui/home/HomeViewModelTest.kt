@@ -13,8 +13,10 @@ import dev.hopwatch.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -52,24 +54,27 @@ class HomeViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun viewModel(version: () -> String = { "engine/0.2.0+api.2" }) =
-        HomeViewModel(
-            engine = FakeEngineBinding(version),
-            vpnState = vpnState,
-            stats = {
-                statsCalls++
-                statsSource(statsCalls)
-            },
-            hasNetworkPermission = { networkPermission },
-            hasLocalNetworkPermission = { localNetworkPermission },
-            // Shown precision: whole kilobytes.
-            formatBytes = {
-                formattedBytes += it
-                "${it / 1_000} kB"
-            },
-            ioDispatcher = dispatcher,
-            computeDispatcher = dispatcher,
-        )
+    private fun viewModel(
+        debugBuild: Boolean = false,
+        version: () -> String = { "engine/0.2.0+api.2" },
+    ) = HomeViewModel(
+        engine = FakeEngineBinding(version),
+        vpnState = vpnState,
+        stats = {
+            statsCalls++
+            statsSource(statsCalls)
+        },
+        hasNetworkPermission = { networkPermission },
+        hasLocalNetworkPermission = { localNetworkPermission },
+        // Shown precision: whole kilobytes.
+        formatBytes = {
+            formattedBytes += it
+            "${it / 1_000} kB"
+        },
+        debugBuild = debugBuild,
+        ioDispatcher = dispatcher,
+        computeDispatcher = dispatcher,
+    )
 
     private fun shown(
         tcpActive: Long = 0,
@@ -457,6 +462,142 @@ class HomeViewModelTest {
             }
         }
 
+    @Test
+    fun debugBuildShowsTheBannerInEveryState() =
+        runTest(dispatcher) {
+            // ADR-052: the banner is fixed, whatever the VPN does.
+            val vm = viewModel(debugBuild = true)
+            vm.uiState.test {
+                assertTrue(awaitItem().debugBuild)
+                assertTrue(awaitItem().debugBuild) // engine ready
+                vpnState.value = VpnState.On(alwaysOn = false, lockdown = false)
+                assertTrue(awaitItem().debugBuild)
+                vpnState.value = VpnState.Error(VpnError.TUN_FAILED)
+                runCurrent()
+                assertTrue(expectMostRecentItem().debugBuild)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun releaseBuildHasNoBanner() =
+        runTest(dispatcher) {
+            viewModel(debugBuild = false).uiState.test {
+                runCurrent()
+                assertFalse(expectMostRecentItem().debugBuild)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun ignoredStopIsExplainedWithALinkToTheVpnSettings() =
+        runTest(dispatcher) {
+            // ADR-038: with always-on the service ignores ACTION_STOP.
+            vpnState.value = VpnState.On(alwaysOn = true, lockdown = false)
+            val vm = viewModel()
+            vm.uiState.test {
+                runCurrent()
+                assertFalse(expectMostRecentItem().stopIgnored)
+
+                vpnState.value = VpnState.On(alwaysOn = true, lockdown = false, stopIgnored = true)
+                awaitItem().let {
+                    assertTrue(it.stopIgnored)
+                    assertTrue(it.alwaysOn)
+                    assertFalse("still on: no stop button", it.canStop)
+                }
+                cancelAndIgnoreRemainingEvents()
+            }
+            vm.effects.test {
+                vm.onOpenVpnSettingsClicked()
+                assertEquals(HomeEffect.OpenVpnSettings, awaitItem())
+            }
+        }
+
+    @Test
+    fun onlyARunningVpnCanHaveAnIgnoredStop() {
+        listOf(VpnState.Off, VpnState.Starting, VpnState.Stopping, VpnState.Error(VpnError.TUN_FAILED)).forEach {
+            assertFalse(HomeUiState(vpn = it).stopIgnored)
+        }
+    }
+
+    @Test
+    fun consentWithLocalNetworkGrantedRequestsOnlyTheOtherPermissions() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            advanceUntilIdle()
+            vm.effects.test {
+                vm.onConsentResult(granted = true)
+                assertEquals(HomeEffect.RequestPermissions(includeLocalNetwork = false), awaitItem())
+            }
+            assertFalse(currentState(vm).localNetworkRationale)
+        }
+
+    @Test
+    fun missingLocalNetworkIsExplainedBeforeTheSystemDialog() =
+        runTest(dispatcher) {
+            localNetworkPermission = false
+            val vm = viewModel()
+            advanceUntilIdle()
+            vm.effects.test {
+                vm.onConsentResult(granted = true)
+                runCurrent()
+                expectNoEvents()
+                assertTrue(currentState(vm).localNetworkRationale)
+
+                vm.onLocalNetworkRationaleAnswered(proceed = true)
+                assertEquals(HomeEffect.RequestPermissions(includeLocalNetwork = true), awaitItem())
+                assertFalse(currentState(vm).localNetworkRationale)
+
+                // A second answer (double tap) does nothing.
+                vm.onLocalNetworkRationaleAnswered(proceed = false)
+                runCurrent()
+                expectNoEvents()
+
+                // Next start: the explanation is not shown again, the choice is reused.
+                vm.onConsentResult(granted = true)
+                assertEquals(HomeEffect.RequestPermissions(includeLocalNetwork = true), awaitItem())
+            }
+        }
+
+    @Test
+    fun notNowStartsWithoutAskingForLocalNetwork() =
+        runTest(dispatcher) {
+            localNetworkPermission = false
+            val vm = viewModel()
+            advanceUntilIdle()
+            vm.effects.test {
+                vm.onConsentResult(granted = true)
+                vm.onLocalNetworkRationaleAnswered(proceed = false)
+                assertEquals(HomeEffect.RequestPermissions(includeLocalNetwork = false), awaitItem())
+
+                vm.onConsentResult(granted = true)
+                assertEquals(HomeEffect.RequestPermissions(includeLocalNetwork = false), awaitItem())
+            }
+            assertTrue("the Home still says what is missing", currentState(vm).localNetworkDenied)
+        }
+
+    @Test
+    fun deniedConsentAsksForNoPermission() =
+        runTest(dispatcher) {
+            localNetworkPermission = false
+            val vm = viewModel()
+            advanceUntilIdle()
+            vm.effects.test {
+                vm.onConsentResult(granted = false)
+                runCurrent()
+                expectNoEvents()
+            }
+            assertFalse(currentState(vm).localNetworkRationale)
+        }
+
+    private fun TestScope.currentState(vm: HomeViewModel): HomeUiState {
+        var state: HomeUiState? = null
+        val job = backgroundScope.launch { vm.uiState.collect { state = it } }
+        runCurrent()
+        job.cancel()
+        return checkNotNull(state)
+    }
+
     private class FakeEngineBinding(
         private val version: () -> String,
     ) : EngineBinding {
@@ -474,6 +615,15 @@ class HomeViewModelTest {
         override fun stop() = Unit
 
         override fun onNetworkChanged() = Unit
+
+        override fun updateConfig(configJson: String) = Unit
+
+        override fun loadGeoDb(
+            kind: String,
+            path: String,
+        ): String = "{}"
+
+        override fun lookupGeo(ipsJson: String): String = "[]"
 
         override fun stats(): String = "{}"
     }

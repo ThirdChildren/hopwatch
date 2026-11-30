@@ -40,6 +40,30 @@ class VpnStateTest {
     }
 
     @Test
+    fun stopIgnoredOnlyWithAlwaysOn() {
+        val alwaysOn = VpnState.On(alwaysOn = true, lockdown = true)
+
+        assertEquals(alwaysOn.copy(stopIgnored = true), alwaysOn.withStopIgnored())
+        assertNull("already shown", alwaysOn.copy(stopIgnored = true).withStopIgnored())
+        assertNull("a plain VPN stops", plain.withStopIgnored())
+        listOf(VpnState.Off, VpnState.Starting, VpnState.Stopping, VpnState.Error(VpnError.TUN_FAILED)).forEach {
+            assertNull(it.withStopIgnored())
+        }
+    }
+
+    @Test
+    fun turningAlwaysOnOffClearsTheIgnoredStop() {
+        val ignored = VpnState.On(alwaysOn = true, lockdown = false, stopIgnored = true)
+
+        assertEquals(plain, ignored.refreshedFlags(alwaysOn = false, lockdown = false))
+        assertEquals(
+            "lockdown changed, always-on still set: the explanation stays",
+            VpnState.On(alwaysOn = true, lockdown = true, stopIgnored = true),
+            ignored.refreshedFlags(alwaysOn = true, lockdown = true),
+        )
+    }
+
+    @Test
     fun onlyARunningVpnHasFlags() {
         listOf(VpnState.Off, VpnState.Starting, VpnState.Stopping, VpnState.Error(VpnError.TUN_FAILED)).forEach {
             assertNull(it.refreshedFlags(alwaysOn = true, lockdown = true))

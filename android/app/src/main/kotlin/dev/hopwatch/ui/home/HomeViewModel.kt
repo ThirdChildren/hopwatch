@@ -57,6 +57,8 @@ class HomeViewModel(
     private val hasLocalNetworkPermission: () -> Boolean = { true },
     /** Formats a byte count at the precision the Home shows (`Formatter.formatShortFileSize`). */
     private val formatBytes: (Long) -> String = Long::toString,
+    /** `ApplicationInfo.FLAG_DEBUGGABLE` of the installed APK. */
+    debugBuild: Boolean = false,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
@@ -65,8 +67,13 @@ class HomeViewModel(
             LocalState(
                 networkPermissionDenied = !hasNetworkPermission(),
                 localNetworkDenied = !hasLocalNetworkPermission(),
+                debugBuild = debugBuild,
             ),
         )
+
+    // The answer to the ACCESS_LOCAL_NETWORK explanation, kept while the
+    // ViewModel lives: the explanation is shown once, later starts reuse it.
+    private var localNetworkChoice: Boolean? = null
     private val effectChannel = Channel<HomeEffect>(Channel.BUFFERED)
     val effects: Flow<HomeEffect> = effectChannel.receiveAsFlow()
 
@@ -106,12 +113,38 @@ class HomeViewModel(
         effectChannel.trySend(HomeEffect.StopVpn)
     }
 
+    /**
+     * VPN consent answered (or already given: `prepare()` returned null). With
+     * consent the runtime permissions come next; ACCESS_LOCAL_NETWORK is
+     * explained by the app first, because the system dialog talks about the
+     * position of nearby devices while HopWatch locates nothing.
+     */
     fun onConsentResult(granted: Boolean) {
         local.update { it.copy(consentDenied = !granted) }
+        if (!granted) return
+        refreshPermissions()
+        val choice = localNetworkChoice
+        when {
+            !local.value.localNetworkDenied -> effectChannel.trySend(HomeEffect.RequestPermissions(false))
+            choice != null -> effectChannel.trySend(HomeEffect.RequestPermissions(choice))
+            else -> local.update { it.copy(localNetworkRationale = true) }
+        }
+    }
+
+    /** "Continue" ([proceed]) or "Not now" (also back or outside the dialog) on the explanation. */
+    fun onLocalNetworkRationaleAnswered(proceed: Boolean) {
+        if (!local.value.localNetworkRationale) return
+        localNetworkChoice = proceed
+        local.update { it.copy(localNetworkRationale = false) }
+        effectChannel.trySend(HomeEffect.RequestPermissions(includeLocalNetwork = proceed))
     }
 
     fun onOpenAppSettingsClicked() {
         effectChannel.trySend(HomeEffect.OpenAppSettings)
+    }
+
+    fun onOpenVpnSettingsClicked() {
+        effectChannel.trySend(HomeEffect.OpenVpnSettings)
     }
 
     /**
@@ -188,6 +221,8 @@ class HomeViewModel(
         val networkPermissionDenied: Boolean = false,
         val localNetworkDenied: Boolean = false,
         val consentDenied: Boolean = false,
+        val debugBuild: Boolean = false,
+        val localNetworkRationale: Boolean = false,
     ) {
         fun toUiState(
             vpn: VpnState,
@@ -199,6 +234,8 @@ class HomeViewModel(
             networkPermissionDenied = networkPermissionDenied,
             localNetworkDenied = localNetworkDenied,
             consentDenied = consentDenied,
+            debugBuild = debugBuild,
+            localNetworkRationale = localNetworkRationale,
         )
     }
 
@@ -222,6 +259,7 @@ class HomeViewModel(
                         hasNetworkPermission = hasNetworkPermission,
                         hasLocalNetworkPermission = hasLocalNetworkPermission,
                         formatBytes = { Formatter.formatShortFileSize(app, it) },
+                        debugBuild = graph.debuggable,
                     )
                 }
             }

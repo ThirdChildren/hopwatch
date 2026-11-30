@@ -61,6 +61,7 @@ class HopVpnServiceTest {
 
     @Test
     fun forwardsHttpThroughTheVpnAndStopRestoresTheNetwork() {
+        val eventsBefore = graph.eventCounters.snapshot()
         context.startService(serviceIntent(HopVpnService.ACTION_START))
         val on = awaitState { it is VpnState.On || it is VpnState.Error }
         assertTrue("VPN did not start: $on", on is VpnState.On)
@@ -75,10 +76,23 @@ class HopVpnServiceTest {
         assertTrue("TCP flow not forwarded by the engine", after.tcpOpened > before.tcpOpened)
         assertTrue("no bytes from upstream", after.bytesDown > before.bytesDown)
         assertEquals("routing loop: unprotected sockets", 0L, after.protectErrors)
+        // api.2 events (docs/plans/M1.md, P7a): the flow reaches the consumer.
+        awaitCondition("no flow_open event") { graph.eventCounters.snapshot().flowOpen > eventsBefore.flowOpen }
 
         context.startService(serviceIntent(HopVpnService.ACTION_STOP))
         assertEquals(VpnState.Off, awaitState { it == VpnState.Off || it is VpnState.Error })
         assertFalse(graph.engineClient.isRunning())
+        awaitCondition("the run did not end") { graph.eventCounters.snapshot().runsEnded > eventsBefore.runsEnded }
+        val events = graph.eventCounters.snapshot()
+        assertEquals(
+            "every flow_open has its flow_close once the run ended",
+            events.flowOpen - eventsBefore.flowOpen,
+            events.flowClose - eventsBefore.flowClose,
+        )
+        assertEquals("engine queue overflow", eventsBefore.droppedByEngine, events.droppedByEngine)
+        val pipeline = graph.engineClient.pipelineStats()
+        assertEquals(0L, pipeline.consumerErrors)
+        assertEquals(0L, pipeline.stalePayloads)
         awaitCondition("the VPN is still the default network") { !defaultNetworkIsVpn() }
 
         // Direct connection again, without the engine.

@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -49,21 +51,33 @@ fun HomeRoute(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     HomeScreen(
         state = state,
-        onStart = viewModel::onStartClicked,
-        onStop = viewModel::onStopClicked,
-        onOpenAppSettings = viewModel::onOpenAppSettingsClicked,
-        onOpenAbout = onOpenAbout,
+        actions =
+            HomeActions(
+                onStart = viewModel::onStartClicked,
+                onStop = viewModel::onStopClicked,
+                onOpenAppSettings = viewModel::onOpenAppSettingsClicked,
+                onOpenVpnSettings = viewModel::onOpenVpnSettingsClicked,
+                onLocalNetworkRationaleAnswered = viewModel::onLocalNetworkRationaleAnswered,
+                onOpenAbout = onOpenAbout,
+            ),
         modifier = modifier,
     )
 }
 
+/** The user actions of the Home, all forwarded to [HomeViewModel] (or to navigation). */
+data class HomeActions(
+    val onStart: () -> Unit = {},
+    val onStop: () -> Unit = {},
+    val onOpenAppSettings: () -> Unit = {},
+    val onOpenVpnSettings: () -> Unit = {},
+    val onLocalNetworkRationaleAnswered: (proceed: Boolean) -> Unit = {},
+    val onOpenAbout: () -> Unit = {},
+)
+
 @Composable
 fun HomeScreen(
     state: HomeUiState,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    onOpenAppSettings: () -> Unit,
-    onOpenAbout: () -> Unit,
+    actions: HomeActions,
     modifier: Modifier = Modifier,
 ) {
     Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
@@ -75,6 +89,7 @@ fun HomeScreen(
                     .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (state.debugBuild) DebugBuildBanner()
             Text(
                 text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.headlineMedium,
@@ -84,15 +99,61 @@ fun HomeScreen(
                 text = stringResource(R.string.home_tagline),
                 style = MaterialTheme.typography.bodyLarge,
             )
-            VpnCard(state = state, onStart = onStart, onStop = onStop, onOpenAppSettings = onOpenAppSettings)
+            VpnCard(state = state, actions = actions)
             state.stats?.let { StatsCard(stats = it) }
             EngineCard(status = state.engine)
             LimitsCard()
-            TextButton(onClick = onOpenAbout) {
+            TextButton(onClick = actions.onOpenAbout) {
                 Text(text = stringResource(R.string.home_about))
             }
         }
     }
+    if (state.localNetworkRationale) {
+        LocalNetworkRationaleDialog(onAnswer = actions.onLocalNetworkRationaleAnswered)
+    }
+}
+
+/** ADR-052: always shown in `debuggable` builds, cannot be dismissed. */
+@Composable
+private fun DebugBuildBanner() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors =
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ),
+    ) {
+        Text(
+            text = stringResource(R.string.home_debug_banner),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(16.dp),
+        )
+    }
+}
+
+/**
+ * Shown before the system asks for ACCESS_LOCAL_NETWORK: its text talks about
+ * the position of nearby devices, while HopWatch needs it only to forward the
+ * other apps' LAN connections. Back and a tap outside mean "Not now".
+ */
+@Composable
+private fun LocalNetworkRationaleDialog(onAnswer: (Boolean) -> Unit) {
+    AlertDialog(
+        onDismissRequest = { onAnswer(false) },
+        title = { Text(text = stringResource(R.string.local_network_rationale_title)) },
+        text = { Text(text = stringResource(R.string.local_network_rationale_text)) },
+        confirmButton = {
+            TextButton(onClick = { onAnswer(true) }) {
+                Text(text = stringResource(R.string.local_network_rationale_continue))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { onAnswer(false) }) {
+                Text(text = stringResource(R.string.local_network_rationale_not_now))
+            }
+        },
+    )
 }
 
 @Composable
@@ -118,9 +179,7 @@ private fun SectionCard(
 @Composable
 private fun VpnCard(
     state: HomeUiState,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    onOpenAppSettings: () -> Unit,
+    actions: HomeActions,
 ) {
     SectionCard(title = R.string.home_vpn_title) {
         val (text, color) = vpnStatusText(state.vpn)
@@ -131,21 +190,30 @@ private fun VpnCard(
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
         if (state.showStop) {
-            Button(onClick = onStop, enabled = state.canStop) {
+            Button(onClick = actions.onStop, enabled = state.canStop) {
                 Text(text = stringResource(R.string.home_vpn_stop))
             }
         } else {
-            Button(onClick = onStart, enabled = state.canStart) {
+            Button(onClick = actions.onStart, enabled = state.canStart) {
                 Text(text = stringResource(R.string.home_vpn_start))
             }
         }
+        if (state.stopIgnored) Note(R.string.home_vpn_stop_ignored, MaterialTheme.colorScheme.error)
         if (state.alwaysOn) Note(R.string.home_vpn_always_on)
-        if (state.lockdown) Note(R.string.home_vpn_lockdown, MaterialTheme.colorScheme.error)
+        if (state.lockdown) {
+            Note(R.string.home_vpn_lockdown, MaterialTheme.colorScheme.error)
+            Note(R.string.home_vpn_lockdown_force_stop, MaterialTheme.colorScheme.error)
+        }
+        if (state.alwaysOn) {
+            OutlinedButton(onClick = actions.onOpenVpnSettings) {
+                Text(text = stringResource(R.string.home_vpn_open_vpn_settings))
+            }
+        }
         if (state.consentDenied) Note(R.string.home_vpn_consent_denied, MaterialTheme.colorScheme.error)
         if (state.networkPermissionDenied) Note(R.string.home_vpn_network_denied, MaterialTheme.colorScheme.error)
         if (state.localNetworkDenied) Note(R.string.home_vpn_local_network_denied, MaterialTheme.colorScheme.error)
         if (state.networkPermissionDenied || state.localNetworkDenied) {
-            OutlinedButton(onClick = onOpenAppSettings) {
+            OutlinedButton(onClick = actions.onOpenAppSettings) {
                 Text(text = stringResource(R.string.home_vpn_open_app_settings))
             }
         }
@@ -264,8 +332,9 @@ private fun HomeScreenOnPreview() {
         HomeScreen(
             state =
                 HomeUiState(
-                    engine = EngineStatus.Ready(engineVersion = "engine/0.1.0+api.1"),
-                    vpn = VpnState.On(alwaysOn = true, lockdown = true),
+                    engine = EngineStatus.Ready(engineVersion = "engine/0.2.0+api.2"),
+                    vpn = VpnState.On(alwaysOn = true, lockdown = true, stopIgnored = true),
+                    debugBuild = true,
                     stats =
                         HomeStats(
                             tcpActive = 12,
@@ -275,10 +344,7 @@ private fun HomeScreenOnPreview() {
                             protectErrors = 0,
                         ),
                 ),
-            onStart = {},
-            onStop = {},
-            onOpenAppSettings = {},
-            onOpenAbout = {},
+            actions = HomeActions(),
         )
     }
 }
@@ -290,14 +356,11 @@ private fun HomeScreenErrorPreview() {
         HomeScreen(
             state =
                 HomeUiState(
-                    engine = EngineStatus.Ready(engineVersion = "engine/0.1.0+api.1"),
+                    engine = EngineStatus.Ready(engineVersion = "engine/0.2.0+api.2"),
                     vpn = VpnState.Error(VpnError.ENGINE_FAILED, EngineErrorCode.TUN_READ),
                     networkPermissionDenied = true,
                 ),
-            onStart = {},
-            onStop = {},
-            onOpenAppSettings = {},
-            onOpenAbout = {},
+            actions = HomeActions(),
         )
     }
 }

@@ -34,6 +34,55 @@ class EngineStatsParsingTest {
     }
 
     @Test
+    fun parsesApi2Fields() {
+        // docs/ENGINE_API.md, `Stats()` in api.2.
+        val json =
+            """
+            { "uptimeMs": 120000, "dialErrors": 4, "dialErrorsV4": 0, "dialErrorsV6": 4,
+              "dialErrorsBy": {"refused": 0, "timeout": 1, "unreachable": 2, "permission": 1, "other": 0},
+              "networkChanges": 1, "goroutines": 57, "goHeapBytes": 7340032,
+              "flowsOpened": 534, "uidUnknown": 2, "eventsDropped": 3,
+              "dnsQueries": 310, "dnsFailures": 1, "dnsCacheEntries": 288,
+              "dotState": "ok", "dotQueries": 305, "dotFailures": 0, "dotHandshakes": 4, "dnsFallbacks": 0,
+              "geo": {"country": true, "asn": false} }
+            """.trimIndent()
+
+        assertEquals(
+            EngineStats(
+                uptimeMs = 120_000,
+                dialErrors = 4,
+                dialErrorsV6 = 4,
+                dialErrorsBy = DialErrorsBy(timeout = 1, unreachable = 2, permission = 1),
+                networkChanges = 1,
+                goroutines = 57,
+                goHeapBytes = 7_340_032,
+                flowsOpened = 534,
+                uidUnknown = 2,
+                eventsDropped = 3,
+                dnsQueries = 310,
+                dnsFailures = 1,
+                dnsCacheEntries = 288,
+                dotState = "ok",
+                dotQueries = 305,
+                dotHandshakes = 4,
+                geo = GeoDbStatus(country = true, asn = false),
+            ),
+            EngineStats.parseOrNull(json),
+        )
+    }
+
+    @Test
+    fun fieldsOfLaterStepsDefaultWhenAbsent() {
+        // P3 engine: no dns*, dot* or geo yet.
+        val stats = EngineStats.parseOrNull("""{"flowsOpened":5,"uidUnknown":1,"eventsDropped":0}""")!!
+
+        assertEquals(5L, stats.flowsOpened)
+        assertNull(stats.dotState)
+        assertNull(stats.geo)
+        assertEquals(DialErrorsBy(), stats.dialErrorsBy)
+    }
+
+    @Test
     fun stoppedEngineReportsZeroes() {
         val json =
             """{"uptimeMs":0,"tcpActive":0,"udpActive":0,"tcpOpened":0,"udpOpened":0,"bytesUp":0,""" +

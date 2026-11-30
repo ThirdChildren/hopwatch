@@ -6,12 +6,12 @@ package dev.hopwatch.core.engine
  * (`dev.hopwatch.engine.mobile.Mobile`), so that JVM unit tests can run with a
  * fake and never load `libgojni.so`.
  *
- * Contract (docs/ENGINE_API.md, api.1):
- * - [start], [stop] and [stats] block and must be called from `Dispatchers.IO`,
- *   never from the main thread.
- * - [start] takes ownership of [tunFd] and always closes it, even when it fails.
- * - [stop] is idempotent and must not be called from an engine callback thread.
- * - Errors returned by Go surface as [EngineException].
+ * Contract (docs/ENGINE_API.md, api.2):
+ * - every function but [version] and [isRunning] blocks and must be called
+ *   from `Dispatchers.IO`, never from the main thread;
+ * - [start] takes ownership of [tunFd] and always closes it, even when it fails;
+ * - [stop] is idempotent and must not be called from an engine callback thread;
+ * - errors returned by Go surface as [EngineException].
  */
 public interface EngineBinding {
     /** Engine version, `engine/x.y.z+api.N`. Loads the native library on first use. */
@@ -30,6 +30,26 @@ public interface EngineBinding {
 
     public fun onNetworkChanged()
 
+    /**
+     * Changes the keys of [EngineConfigUpdate] while running; a no-op when
+     * stopped. An invalid value throws and leaves the config unchanged.
+     */
+    public fun updateConfig(configJson: String)
+
+    /**
+     * Loads (or, with an empty [path], unloads) a GeoIP database in the
+     * process-wide registry, independent of [start]/[stop]. [kind]: `country`
+     * or `asn`. Returns the metadata JSON. The file must not be deleted or
+     * rewritten while it is loaded.
+     */
+    public fun loadGeoDb(
+        kind: String,
+        path: String,
+    ): String
+
+    /** JSON array of IP literals (at most 4096) → JSON array of geo objects; `[]` on bad input. */
+    public fun lookupGeo(ipsJson: String): String
+
     /** Counters as JSON; decode with [EngineStats.parseOrNull]. */
     public fun stats(): String
 }
@@ -39,7 +59,10 @@ public interface EngineController {
     /** `VpnService.protect(fd)`; called before `connect()`. */
     public fun protect(fd: Int): Boolean
 
-    /** `ConnectivityManager.getConnectionOwnerUid`; -1 when unknown. proto: 6 = TCP, 17 = UDP. */
+    /**
+     * `ConnectivityManager.getConnectionOwnerUid`; -1 when unknown. proto: 6 =
+     * TCP, 17 = UDP. Since api.2 called once per flow (ADR-041), concurrently.
+     */
     public fun ownerUid(
         proto: Int,
         srcIp: String,
@@ -49,7 +72,11 @@ public interface EngineController {
     ): Int
 }
 
-/** Receives batched events (a JSON array, see [EngineEvents]). Must only enqueue. */
+/**
+ * Receives batched events (a JSON array, see [EngineEvents]). Called by a
+ * single Go thread; since api.2 it may block to slow the engine down
+ * (backpressure, ADR-040).
+ */
 public fun interface EngineEventSink {
     public fun onEvents(payload: ByteArray)
 }

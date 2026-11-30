@@ -67,6 +67,17 @@ data class HomeUiState(
     val localNetworkDenied: Boolean = false,
     /** The user dismissed the system VPN consent dialog. */
     val consentDenied: Boolean = false,
+    /**
+     * `android:debuggable` build: the data can be read with `adb run-as`, so
+     * a fixed banner says not to use it for the reference recording (ADR-052).
+     */
+    val debugBuild: Boolean = false,
+    /**
+     * The app's explanation shown before the system asks for
+     * ACCESS_LOCAL_NETWORK ("Nearby devices"), whose text talks about the
+     * relative position of nearby devices.
+     */
+    val localNetworkRationale: Boolean = false,
 ) {
     val canStart: Boolean
         get() =
@@ -85,6 +96,9 @@ data class HomeUiState(
     val alwaysOn: Boolean get() = (vpn as? VpnState.On)?.alwaysOn == true
 
     val lockdown: Boolean get() = (vpn as? VpnState.On)?.lockdown == true
+
+    /** A Stop was ignored because always-on is set (ADR-038). */
+    val stopIgnored: Boolean get() = (vpn as? VpnState.On)?.stopIgnored == true
 }
 
 /** One-shot requests that need an Activity (consent dialog, service intents, settings). */
@@ -97,4 +111,16 @@ sealed interface HomeEffect {
     data object RefreshVpn : HomeEffect
 
     data object OpenAppSettings : HomeEffect
+
+    /** `Settings.ACTION_VPN_SETTINGS`, where always-on is turned off. */
+    data object OpenVpnSettings : HomeEffect
+
+    /**
+     * Consent is there: ask for the missing runtime permissions (notifications,
+     * and ACCESS_LOCAL_NETWORK only with [includeLocalNetwork]), then start
+     * the VPN whatever the answer.
+     */
+    data class RequestPermissions(
+        val includeLocalNetwork: Boolean,
+    ) : HomeEffect
 }

@@ -26,8 +26,8 @@ class VpnController(
 
     /**
      * `getConnectionOwnerUid` (API 29, only callable by the active VPN), with
-     * the 5-tuple as seen by the app on the TUN. Not called by the engine in
-     * api.1; kept so that the interface does not change in M1.
+     * the 5-tuple as seen by the app on the TUN. Since api.2 the engine calls
+     * it once per flow, in parallel to the upstream dial (ADR-041).
      */
     override fun ownerUid(
         proto: Int,

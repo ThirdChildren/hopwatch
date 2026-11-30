@@ -2,11 +2,20 @@
 package dev.hopwatch.core.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EngineEventsTest {
     private fun decode(json: String) = EngineEvents.decode(json.encodeToByteArray())
+
+    private inline fun <reified T : EngineEvent> decodeOne(json: String): T = decode("[$json]").single() as T
+
+    private fun assertDropped(vararg elements: String) {
+        elements.forEach { element ->
+            assertEquals(element, emptyList<EngineEvent>(), decode("[$element]"))
+        }
+    }
 
     @Test
     fun decodesFatalEngineError() {
@@ -43,18 +52,243 @@ class EngineEventsTest {
 
     @Test
     fun missingFatalMeansNonFatal() {
-        val error = decode("""[{"t":"engine_error","ts":1,"code":"panic"}]""").single() as EngineError
+        val error = decodeOne<EngineError>("""{"t":"engine_error","ts":1,"code":"panic"}""")
 
         assertEquals(false, error.fatal)
         assertEquals("", error.msg)
     }
 
     @Test
-    fun unknownEventTypesAreKeptAsUnknown() {
-        val events = decode("""[{"t":"flow_open","id":1},{"t":"engine_error","ts":1,"code":"stack"}]""")
+    fun decodesFlowOpenAsTheEngineWritesIt() {
+        // Field order and presence of engine/internal/flow/event.go.
+        val open =
+            decodeOne<FlowOpen>(
+                """{"t":"flow_open","id":1842,"ts":1764150000123,"proto":6,"src":"10.111.222.1:48211",""" +
+                    """"dst":"203.0.113.53:443","uid":10234,"domain":"example.org","domainSrc":"dns",""" +
+                    """"geo":{"cc":"US","asn":64500,"org":"Example Org","acc":"country"}}""",
+            )
 
-        assertEquals(EngineEvent.Unknown("flow_open"), events[0])
-        assertEquals(EngineErrorCode.STACK, (events[1] as EngineError).code)
+        assertEquals(1842L, open.id)
+        assertEquals(1_764_150_000_123L, open.ts)
+        assertEquals(6, open.proto)
+        assertEquals(FlowEndpoint("10.111.222.1", 48211), open.src)
+        assertEquals(FlowEndpoint("203.0.113.53", 443), open.dst)
+        assertEquals(10234, open.uid)
+        assertEquals("example.org", open.domain)
+        assertEquals(DomainSource.DNS, open.domainSrc)
+        assertEquals(FlowGeo(cc = "US", asn = 64500, org = "Example Org", acc = "country"), open.geo)
+        assertNull(open.alpn)
+        assertNull(open.ech)
+    }
+
+    @Test
+    fun flowOpenWithIpv6AndNoName() {
+        val open =
+            decodeOne<FlowOpen>(
+                """{"t":"flow_open","id":4294967295,"ts":1,"proto":17,"src":"[fd00:6877::1]:40122",""" +
+                    """"dst":"[fe80::1%wlan0]:53","uid":-1,"domainSrc":"none"}""",
+            )
+
+        assertEquals(4_294_967_295L, open.id)
+        assertEquals(FlowEndpoint("fd00:6877::1", 40122), open.src)
+        assertEquals(FlowEndpoint("fe80::1%wlan0", 53), open.dst)
+        assertEquals(-1, open.uid)
+        assertNull(open.domain)
+        assertEquals(DomainSource.NONE, open.domainSrc)
+        assertNull(open.geo)
+    }
+
+    @Test
+    fun unknownDomainSourceIsKept() {
+        val open =
+            decodeOne<FlowOpen>(
+                """{"t":"flow_open","id":1,"ts":1,"proto":17,"src":"10.111.222.1:1","dst":"192.0.2.1:443",""" +
+                    """"uid":10001,"domain":"example.org","domainSrc":"quic"}""",
+            )
+
+        assertEquals(DomainSource.UNKNOWN, open.domainSrc)
+        assertEquals("quic", open.rawDomainSrc)
+    }
+
+    @Test
+    fun malformedFlowOpenIsDropped() {
+        val ok = """"id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:443","uid":1"""
+        assertEquals(1, decode("""[{"t":"flow_open",$ok}]""").size)
+        assertDropped(
+            """{"t":"flow_open","ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:443"}""",
+            """{"t":"flow_open","id":-1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:443"}""",
+            """{"t":"flow_open","id":4294967296,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:443"}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":256,"src":"10.111.222.1:1","dst":"192.0.2.1:443"}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1","dst":"192.0.2.1:443"}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:65536"}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"2001:db8::1:443"}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"[2001:db8::1:443"}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"[]:443"}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":":443"}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:-1"}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:+1"}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"a b:1"}""",
+            """{"t":"flow_open","id":1.5,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:443"}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:443","uid":"x"}""",
+        )
+    }
+
+    @Test
+    fun decodesFlowUpdates() {
+        val events =
+            decode(
+                """[{"t":"flow_update","id":1842,"ts":1764150001200,"up":517,"down":0,""" +
+                    """"domain":"www.example.org","domainSrc":"sni","alpn":"h2","ech":false},""" +
+                    """{"t":"flow_update","id":1842,"ts":1764150006200,"up":5120,"down":20480}]""",
+            )
+
+        val named = events[0] as FlowUpdate
+        assertEquals(517L, named.up)
+        assertEquals(0L, named.down)
+        assertEquals("www.example.org", named.domain)
+        assertEquals(DomainSource.SNI, named.domainSrc)
+        assertEquals("h2", named.alpn)
+        assertEquals(false, named.ech)
+
+        val counters = events[1] as FlowUpdate
+        assertEquals(FlowUpdate(id = 1842, ts = 1_764_150_006_200, up = 5120, down = 20480), counters)
+        assertNull("no new metadata", counters.domainSrc)
+    }
+
+    @Test
+    fun countersBeyondIntRangeAreKept() {
+        val update = decodeOne<FlowUpdate>("""{"t":"flow_update","id":1,"ts":1,"up":9007199254740993,"down":0}""")
+
+        assertEquals(9_007_199_254_740_993L, update.up)
+    }
+
+    @Test
+    fun malformedFlowUpdateIsDropped() {
+        assertDropped(
+            """{"t":"flow_update","id":1,"ts":1,"up":1}""",
+            """{"t":"flow_update","id":1,"ts":1,"up":-1,"down":0}""",
+            """{"t":"flow_update","id":1,"ts":1,"up":"many","down":0}""",
+            """{"t":"flow_update","id":1,"ts":1,"up":null,"down":0}""",
+            """{"t":"flow_update","id":1,"up":1,"down":0}""",
+        )
+    }
+
+    @Test
+    fun decodesFlowCloseReasons() {
+        val reasons = listOf("fin", "rst", "idle", "network_change", "stop", "error", "dial_failed", "lost")
+        val payload =
+            reasons.joinToString(prefix = "[", postfix = "]") {
+                """{"t":"flow_close","id":1,"ts":1,"up":0,"down":0,"reason":"$it"}"""
+            }
+
+        assertEquals(
+            listOf(
+                FlowCloseReason.FIN,
+                FlowCloseReason.RST,
+                FlowCloseReason.IDLE,
+                FlowCloseReason.NETWORK_CHANGE,
+                FlowCloseReason.STOP,
+                FlowCloseReason.ERROR,
+                FlowCloseReason.DIAL_FAILED,
+                // Only Kotlin uses "lost"; from the engine it is unknown.
+                FlowCloseReason.UNKNOWN,
+            ),
+            decode(payload).map { (it as FlowClose).reason },
+        )
+    }
+
+    @Test
+    fun dialFailureCarriesItsClass() {
+        val close =
+            decodeOne<FlowClose>(
+                """{"t":"flow_close","id":1843,"ts":1764150031001,"up":0,"down":0,"reason":"dial_failed","err":"unreachable"}""",
+            )
+
+        assertEquals(FlowCloseReason.DIAL_FAILED, close.reason)
+        assertEquals("unreachable", close.err)
+        assertEquals(0L, close.up)
+    }
+
+    @Test
+    fun malformedFlowCloseIsDropped() {
+        assertDropped(
+            """{"t":"flow_close","id":1,"ts":1,"up":0,"down":0}""",
+            """{"t":"flow_close","id":1,"ts":1,"up":0,"reason":"fin"}""",
+            """{"t":"flow_close","id":1,"ts":1,"up":0,"down":-5,"reason":"fin"}""",
+        )
+    }
+
+    @Test
+    fun decodesDnsEvents() {
+        val events =
+            decode(
+                """[{"t":"dns","ts":1764150000001,"qname":"example.org","qtype":"A","rcode":0,""" +
+                    """"answers":["203.0.113.53"],"ttl":60,"uid":-1,"via":"fake",""" +
+                    """"upstream":"dot","origin":"resolver","ms":12},""" +
+                    """{"t":"dns","ts":2,"qname":"example.net","qtype":"AAAA","rcode":3,"uid":10234,""" +
+                    """"via":"passive","origin":"resolver","flowId":7}]""",
+            )
+
+        assertEquals(
+            DnsEvent(
+                ts = 1_764_150_000_001,
+                qname = "example.org",
+                qtype = "A",
+                rcode = 0,
+                answers = listOf("203.0.113.53"),
+                ttl = 60,
+                uid = -1,
+                via = "fake",
+                upstream = "dot",
+                origin = "resolver",
+                latencyMs = 12,
+            ),
+            events[0],
+        )
+        val passive = events[1] as DnsEvent
+        assertEquals(emptyList<String>(), passive.answers)
+        assertEquals(7L, passive.flowId)
+        assertNull(passive.upstream)
+        assertNull(passive.ttl)
+    }
+
+    @Test
+    fun malformedDnsEventIsDropped() {
+        assertDropped(
+            """{"t":"dns","ts":1,"qtype":"A","rcode":0,"via":"fake","origin":"resolver"}""",
+            """{"t":"dns","ts":1,"qname":"a","qtype":"A","rcode":0,"origin":"resolver"}""",
+            """{"t":"dns","ts":1,"qname":"a","qtype":"A","rcode":0,"via":"fake"}""",
+            """{"t":"dns","ts":1,"qname":"a","qtype":"A","rcode":-1,"via":"fake","origin":"resolver"}""",
+            """{"t":"dns","ts":1,"qname":"a","qtype":"A","rcode":0,"via":"fake","origin":"resolver","answers":"x"}""",
+            """{"t":"dns","ts":1,"qname":"a","qtype":"A","rcode":0,"via":"fake","origin":"resolver","flowId":-2}""",
+        )
+    }
+
+    @Test
+    fun decodesEventsDropped() {
+        assertEquals(
+            EventsDropped(ts = 1_764_150_040_000, n = 42),
+            decodeOne<EventsDropped>("""{"t":"events_dropped","ts":1764150040000,"n":42}"""),
+        )
+        assertDropped("""{"t":"events_dropped","ts":1}""", """{"t":"events_dropped","ts":1,"n":-1}""")
+    }
+
+    @Test
+    fun unknownEventTypesAreIgnored() {
+        val events =
+            decode(
+                """[{"t":"stun","ts":1,"flowId":3},{"t":"dns_upstream","ts":1,"state":"ok"},""" +
+                    """{"t":"engine_error","ts":1,"code":"stack"}]""",
+            )
+
+        assertEquals(EngineErrorCode.STACK, (events.single() as EngineError).code)
+    }
+
+    @Test
+    fun unknownFieldsAreIgnored() {
+        val update = decodeOne<FlowUpdate>("""{"t":"flow_update","id":1,"ts":1,"up":1,"down":2,"rttMs":40}""")
+
+        assertEquals(FlowUpdate(id = 1, ts = 1, up = 1, down = 2), update)
     }
 
     @Test
