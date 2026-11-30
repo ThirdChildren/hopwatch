@@ -19,6 +19,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip"
 
 	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
+	"github.com/ThirdChildren/hopwatch/engine/internal/geo"
 	"github.com/ThirdChildren/hopwatch/engine/internal/stack"
 	"github.com/ThirdChildren/hopwatch/engine/internal/tun"
 	"github.com/ThirdChildren/hopwatch/engine/internal/upstream"
@@ -56,6 +57,7 @@ type Engine struct {
 	st     *stack.Stack
 	events *batcher
 	flows  *flow.Tracker
+	geo    *geo.Registry
 
 	protectReported atomic.Bool
 	stopping        atomic.Bool
@@ -70,6 +72,8 @@ type options struct {
 	// receives the protect function the direct dialer would use.
 	dialer func(upstream.ProtectFunc) upstream.Dialer
 	logger *slog.Logger
+	// geo replaces the process registry of the GeoIP databases.
+	geo *geo.Registry
 }
 
 // Start takes ownership of tunFd (closing it on every error path), sets up
@@ -95,11 +99,15 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.SlogLevel()}))
 	}
-	e := &Engine{cfg: cfg, log: log, started: time.Now(), done: make(chan struct{})}
+	e := &Engine{cfg: cfg, log: log, started: time.Now(), done: make(chan struct{}), geo: opts.geo}
+	if e.geo == nil {
+		e.geo = geo.Default()
+	}
 	e.events = newBatcher(sink, time.Duration(cfg.BatchIntervalMs)*time.Millisecond, log)
 	e.flows = flow.NewTracker(e.events, flow.Options{
 		UpdateInterval: time.Duration(cfg.FlowUpdateIntervalMs) * time.Millisecond,
 		Logger:         log,
+		Geo:            flowGeo(e.geo),
 	})
 
 	dev, err := tun.New(tunFd, uint32(cfg.MTU), e.onTunClosed)
@@ -321,5 +329,6 @@ func (e *Engine) Stats() Stats {
 		FlowsOpened:       e.flows.Opened(),
 		UIDUnknown:        e.flows.UIDUnknown(),
 		EventsDropped:     e.events.droppedTotal(),
+		Geo:               geoLoaded(e.geo),
 	}
 }

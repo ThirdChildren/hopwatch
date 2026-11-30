@@ -22,6 +22,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/link/fdbased"
 
+	"github.com/ThirdChildren/hopwatch/engine/internal/geo"
 	"github.com/ThirdChildren/hopwatch/engine/internal/testutil/netpair"
 	"github.com/ThirdChildren/hopwatch/engine/internal/upstream"
 )
@@ -130,6 +131,16 @@ func newHarness(t *testing.T, cfg Config, ctrl *fakeController) *harness {
 // empty).
 func newHarnessSink(t *testing.T, cfg Config, ctrl *fakeController, es EventSink) *harness {
 	t.Helper()
+	return newHarnessGeo(t, cfg, ctrl, es, nil)
+}
+
+// newHarnessGeo is newHarnessSink with a GeoIP registry (nil: an empty
+// one, so that the tests do not depend on the process registry).
+func newHarnessGeo(t *testing.T, cfg Config, ctrl *fakeController, es EventSink, reg *geo.Registry) *harness {
+	t.Helper()
+	if reg == nil {
+		reg = geo.NewRegistry(nil)
+	}
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +152,7 @@ func newHarnessSink(t *testing.T, cfg Config, ctrl *fakeController, es EventSink
 	}
 	eng, err := start(cfg, fds[0], ctrl, es, options{
 		logger: logger,
+		geo:    reg,
 		dialer: func(p upstream.ProtectFunc) upstream.Dialer {
 			return netpair.RedirectDialer{Inner: upstream.NewDirect(p), Map: netpair.ToLoopbackPort}
 		},

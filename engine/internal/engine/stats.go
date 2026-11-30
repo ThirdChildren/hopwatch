@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"runtime/metrics"
 
+	"github.com/ThirdChildren/hopwatch/engine/internal/geo"
 	"github.com/ThirdChildren/hopwatch/engine/internal/stack"
 )
 
@@ -39,6 +40,16 @@ type Stats struct {
 	FlowsOpened   int64 `json:"flowsOpened"`
 	UIDUnknown    int64 `json:"uidUnknown"`
 	EventsDropped int64 `json:"eventsDropped"`
+
+	// Added in M1-P6 (api.2): which GeoIP databases are loaded in the
+	// process registry, also while the engine is stopped.
+	Geo GeoLoaded `json:"geo"`
+}
+
+// GeoLoaded tells which databases of the process registry are loaded.
+type GeoLoaded struct {
+	Country bool `json:"country"`
+	ASN     bool `json:"asn"`
 }
 
 // DialErrorsBy splits Stats.DialErrors by cause; the fields add up to it.
@@ -48,6 +59,12 @@ type DialErrorsBy struct {
 	Unreachable int64 `json:"unreachable"`
 	Permission  int64 `json:"permission"`
 	Other       int64 `json:"other"`
+}
+
+// StoppedStats is the snapshot of a stopped engine: every counter is zero,
+// geo reflects the process registry.
+func StoppedStats() Stats {
+	return Stats{Geo: geoLoaded(geo.Default())}
 }
 
 // JSON encodes the snapshot. Stats only holds integers, so encoding cannot

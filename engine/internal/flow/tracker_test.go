@@ -4,6 +4,7 @@ package flow
 
 import (
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -395,6 +396,56 @@ func TestSetUpdateInterval(t *testing.T) {
 	r := tr.Open(Open{Proto: ProtoTCP, Src: appSrc, Dst: dst, UID: 1})
 	r.AddUp(1)
 	waitFor(t, "update with the new interval", func() bool { return len(rec.ofKind(KindUpdate)) == 1 })
+}
+
+// TestGeoAtOpen: Options.Geo locates the destination of every flow at open,
+// dial failures included, unless Meta.Geo is already set; a nil answer
+// leaves flow_open without geo.
+func TestGeoAtOpen(t *testing.T) {
+	rec := &recorder{}
+	var mu sync.Mutex
+	var asked []netip.Addr
+	located := Geo{CC: "XA", ASN: 4200000001, Org: "Synthetic Org A", Acc: "country"}
+	tr := NewTracker(rec, Options{Geo: func(a netip.Addr) *Geo {
+		mu.Lock()
+		asked = append(asked, a)
+		mu.Unlock()
+		if a == dst.Addr() {
+			g := located
+			return &g
+		}
+		return nil
+	}})
+	defer tr.Close(ReasonStop)
+
+	other := netip.MustParseAddrPort("[2a00:1::1]:443")
+	preset := &Geo{Acc: "none"}
+	tr.Open(Open{Proto: ProtoTCP, Src: appSrc, Dst: dst})
+	tr.Failed(Open{Proto: ProtoUDP, Src: appSrc, Dst: dst}, ReasonDialFailed, "unreachable")
+	tr.Open(Open{Proto: ProtoTCP, Src: appSrc, Dst: other})
+	tr.Open(Open{Proto: ProtoTCP, Src: appSrc, Dst: dst, Meta: Meta{Geo: preset}})
+
+	opens := rec.ofKind(KindOpen)
+	if len(opens) != 4 {
+		t.Fatalf("flow_open events = %d, want 4", len(opens))
+	}
+	for i, want := range []*Geo{&located, &located, nil, preset} {
+		got := opens[i].Meta.Geo
+		if (got == nil) != (want == nil) || (got != nil && *got != *want) {
+			t.Errorf("flow_open %d geo = %+v, want %+v", i, got, want)
+		}
+	}
+	if s := string(opens[1].AppendJSON(nil)); !strings.Contains(s, `"geo":{"cc":"XA","asn":4200000001,"org":"Synthetic Org A","acc":"country"}`) {
+		t.Errorf("flow_open JSON of the failed dial = %s", s)
+	}
+	if s := string(opens[2].AppendJSON(nil)); strings.Contains(s, `"geo"`) {
+		t.Errorf("flow_open JSON without geo = %s", s)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 3 || asked[0] != dst.Addr() || asked[1] != dst.Addr() || asked[2] != other.Addr() {
+		t.Errorf("Geo called with %v, want the 3 destinations without a preset geo", asked)
+	}
 }
 
 func BenchmarkRecordAddUp(b *testing.B) {

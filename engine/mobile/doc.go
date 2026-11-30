@@ -53,9 +53,14 @@
 //   - [OnNetworkChanged] closes every upstream connection (RST to TCP apps,
 //     UDP associations dropped) so that apps reconnect on the new network.
 //   - [UpdateConfig] changes dnsServers and flowUpdateIntervalMs while
-//     running; [LoadGeoDB] and [LookupGeo] are stubs until M1-P6.
-//   - The app calls Start, Stop, Stats and UpdateConfig from a background
-//     dispatcher (Dispatchers.IO), never from the main thread.
+//     running.
+//   - [LoadGeoDB] loads the country and ASN databases into a registry of
+//     the process, independent of Start and Stop; the flows opened
+//     afterwards carry geo in flow_open. [LookupGeo] looks addresses up in
+//     batches (for flows opened before the databases were loaded).
+//   - The app calls Start, Stop, Stats, UpdateConfig, LoadGeoDB and
+//     LookupGeo from a background dispatcher (Dispatchers.IO), never from
+//     the main thread.
 //
 // # Events
 //
@@ -75,9 +80,12 @@
 // flow_open is emitted when the upstream is connected (or together with
 // flow_close for a failed dial); its ts is the arrival of the first packet
 // (SYN or first datagram). id is unique within one run of [Start]. src is
-// the app side as seen on the TUN, dst the original destination. domain,
-// domainSrc (sni, http, dns or none), alpn, ech and geo come from later M1
-// steps. flow_update carries absolute counters (payload bytes, up = app to
+// the app side as seen on the TUN, dst the original destination. geo
+// ({"cc":"US","asn":64500,"org":"Example Org","acc":"country"}) is the
+// location of the destination: fields omitted when unknown, acc "country"
+// or "none"; a private or special destination has {"acc":"none"} without
+// lookup, and geo is absent when no database is loaded. domain, domainSrc
+// (sni, http, dns or none), alpn and ech come from later M1 steps. flow_update carries absolute counters (payload bytes, up = app to
 // upstream), only for flows with new bytes or metadata, at most once per
 // flowUpdateIntervalMs; a single timer serves all flows and does not run
 // while no flow changes. flow_close carries the final counters and reason:

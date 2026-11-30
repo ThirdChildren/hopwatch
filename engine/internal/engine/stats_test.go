@@ -22,13 +22,23 @@ func TestStatsJSONKeys(t *testing.T) {
 		// M1-P3 (api.2)
 		"flowsOpened", "uidUnknown", "eventsDropped",
 	}
+	// M1-P6 (api.2), besides dialErrorsBy: the only non-integer keys.
+	objects := map[string]string{
+		"dialErrorsBy": "",
+		"geo":          `{"country":false,"asn":false}`,
+	}
 	wantBy := []string{"refused", "timeout", "unreachable", "permission", "other"}
 	var got map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(Stats{}.JSON()), &got); err != nil {
 		t.Fatalf("Stats.JSON() is not valid JSON: %v", err)
 	}
-	if len(got) != len(want)+1 {
-		t.Errorf("got %d keys, want %d: %s", len(got), len(want)+1, Stats{}.JSON())
+	if len(got) != len(want)+len(objects) {
+		t.Errorf("got %d keys, want %d: %s", len(got), len(want)+len(objects), Stats{}.JSON())
+	}
+	for k, v := range objects {
+		if g, ok := got[k]; !ok || (v != "" && string(g) != v) {
+			t.Errorf("key %q = %s (present %v), want %s", k, g, ok, v)
+		}
 	}
 	for _, k := range want {
 		if v, ok := got[k]; !ok {
@@ -61,6 +71,7 @@ func TestStatsJSONValues(t *testing.T) {
 		DialErrors: 4, DialErrorsV6: 4, DialErrorsBy: DialErrorsBy{Unreachable: 3, Permission: 1},
 		NetworkChanges: 1, Goroutines: 57, GoHeapBytes: 7340032,
 		FlowsOpened: 534, UIDUnknown: 2, EventsDropped: 1,
+		Geo: GeoLoaded{Country: true},
 	}
 	var got Stats
 	if err := json.Unmarshal([]byte(s.JSON()), &got); err != nil {

@@ -86,9 +86,7 @@ Dal piano `docs/plans/M1.md` §3; diventano righe della tabella sotto quando ent
 | `androidx.sqlite:sqlite-bundled-jvm` (SQLite per i test JVM dei DAO; mai nell'APK) | 2.7.1 (dichiarato in P0b) | Apache-2.0 (SQLite pubblico dominio) | solo test | P0b |
 | KSP (`com.google.devtools.ksp`) | 2.3.14 | Apache-2.0 | solo build | P0b |
 | `androidx.paging:paging-common`, `paging-compose`, `paging-testing` (test); **non** `paging-runtime` (porta RecyclerView e LiveData, ADR-057) | 3.5.3 (dichiarati in P0b) | Apache-2.0 | runtime (feature, nell'APK da P9a) e test | P0b |
-| `github.com/oschwald/maxminddb-golang/v2` | v2.9.1 | ISC | runtime (`.so`) | P6 |
 | `golang.org/x/net/dns/dnsmessage` (modulo già nel grafo, ora linkato) | quella in `go.mod` | BSD-3 | runtime (`.so`) | P5a |
-| `github.com/maxmind/mmdbwriter` | ultima stabile in P6 | Apache-2.0 | solo test Go | P6 |
 | Public Suffix List (`public_suffix_list.dat`, commit fissato di `publicsuffix/list`) | commit fissato in P10a | MPL-2.0 (file separato, compatibile con GPL-3.0) | risorsa di `:core:model` | P10a |
 
 Nessun componente nuovo per il DoT (ADR-051): `crypto/tls` e `crypto/x509` sono della libreria standard di Go.
@@ -104,11 +102,14 @@ Ricavato da `engine/linked-packages.txt` (`make engine-deps-update`: `go list -d
 | Go stdlib (toolchain 1.27.4) | BSD-3 | runtime (`.so`) |
 | gvisor.dev/gvisor (branch `go`) | Apache-2.0 (`pkg/sync`: BSD-3, derivato da Go) | runtime |
 | github.com/google/btree v1.1.2 | Apache-2.0 | runtime |
+| github.com/oschwald/maxminddb-golang/v2 v2.9.1 (package radice e `internal/decoder`, `maxminddbtag`, `mmdberrors`; da P6) | ISC (avviso completo nella schermata Informazioni) | runtime (`.so`) |
 | golang.org/x/sys, x/exp, x/time | BSD-3 | runtime |
 | golang.org/x/mobile | BSD-3 | runtime (glue `bind`/`seq`, classi Java dell'aar) e build (gomobile) |
 | golang.org/x/tools, x/mod, x/sync | BSD-3 | solo build (gomobile) |
 | golang.org/x/net | BSD-3 | nel grafo dei moduli, non linkato |
 | go.uber.org/goleak v1.3.0 | MIT | solo test |
+| github.com/maxmind/mmdbwriter v1.2.0, go4.org/netipx (indiretta) | Apache-2.0 OR MIT (doppia licenza) / BSD-3 | solo test (fixture sintetiche, `internal/testutil/mmdbfix`) |
+| github.com/stretchr/testify v1.12.1, go.yaml.in/yaml/v3 v3.0.5 | MIT / MIT e Apache-2.0 | solo in `go.sum` (grafo dei moduli), né linkati né importati |
 | AndroidX (activity, annotation, arch.core, autofill, collection, Compose BOM 2026.11.01, concurrent-futures, core, customview-poolingcontainer, emoji2, graphics-path, graphics-shapes, interpolator, lifecycle, navigationevent, profileinstaller, savedstate, startup, tracing, versionedparcelable, window) | Apache-2.0 | runtime |
 | Kotlin stdlib, kotlinx.coroutines, kotlinx.serialization | Apache-2.0 | runtime |
 | org.jetbrains:annotations, org.jspecify:jspecify | Apache-2.0 | runtime |

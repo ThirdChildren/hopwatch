@@ -92,6 +92,11 @@ private val sections =
                     Credit(title = null, body = R.string.about_gvisor),
                     Credit(title = null, body = R.string.about_go),
                     Credit(title = null, body = R.string.about_btree),
+                    // ISC: the notice must appear in all copies (maxminddb-golang, linked since P6).
+                    Credit(
+                        title = R.string.about_maxminddb_title,
+                        body = R.string.about_maxminddb_license,
+                    ),
                     Credit(title = null, body = R.string.about_androidx),
                     Credit(title = null, body = R.string.about_kotlin),
                     Credit(

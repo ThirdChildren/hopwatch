@@ -37,6 +37,7 @@ type Tracker struct {
 	emit Emitter
 	log  *slog.Logger
 	now  func() time.Time
+	geo  func(netip.Addr) *Geo
 
 	interval atomic.Int64 // time.Duration of the update period
 	nextID   atomic.Uint32
@@ -65,6 +66,10 @@ type Options struct {
 	Logger *slog.Logger
 	// Now returns the wall clock used for the event timestamps (time.Now).
 	Now func() time.Time
+	// Geo locates the destination of a flow that has no Meta.Geo when it
+	// opens (P6, ADR-043); nil or a nil result: no geo in flow_open. It is
+	// called once per flow, outside the tracker lock, and must not block.
+	Geo func(netip.Addr) *Geo
 }
 
 // NewTracker returns a tracker emitting to emit and starts its update
@@ -83,6 +88,7 @@ func NewTracker(emit Emitter, opts Options) *Tracker {
 		emit:   emit,
 		log:    opts.Logger,
 		now:    opts.Now,
+		geo:    opts.Geo,
 		active: make(map[uint32]*Record),
 		kick:   make(chan struct{}, 1),
 		stop:   make(chan struct{}),
@@ -121,6 +127,7 @@ func (t *Tracker) Open(o Open) *Record {
 	if t == nil {
 		return nil
 	}
+	t.locate(&o)
 	r := t.newRecord(o)
 	// flow_open is emitted under t.mu (Emit never blocks): a concurrent
 	// Close cannot emit flow_close(stop) for r before it.
@@ -140,6 +147,7 @@ func (t *Tracker) Failed(o Open, reason Reason, err string) {
 	if t == nil {
 		return
 	}
+	t.locate(&o)
 	// Under t.mu, like Open: no event of the flow follows Close.
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -150,6 +158,13 @@ func (t *Tracker) Failed(o Open, reason Reason, err string) {
 	t.emitOpen(r)
 	r.closed = true
 	t.emit.Emit(&Event{Kind: KindClose, ID: r.ID, Ts: t.now().UnixMilli(), Reason: reason, Err: err})
+}
+
+// locate sets the geo of a flow about to open, outside the tracker lock.
+func (t *Tracker) locate(o *Open) {
+	if o.Meta.Geo == nil && t.geo != nil {
+		o.Meta.Geo = t.geo(o.Dst.Addr())
+	}
 }
 
 func (t *Tracker) newRecord(o Open) *Record {

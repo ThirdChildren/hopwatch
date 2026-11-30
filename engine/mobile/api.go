@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/ThirdChildren/hopwatch/engine/internal/engine"
+	"github.com/ThirdChildren/hopwatch/engine/internal/geo"
 )
 
 // Controller is implemented by the Android VpnService.
@@ -182,19 +183,57 @@ func UpdateConfig(configJSON string) error {
 	return nil
 }
 
-// LoadGeoDB loads (or, with an empty path, unloads) the uncompressed MMDB
-// file at path as the kind "country" or "asn" database of the process and
-// returns its metadata as JSON (ADR-043). Not implemented yet: it always
-// returns an error until M1-P6.
-func LoadGeoDB(kind string, path string) (string, error) {
-	return "", errors.New("loadGeoDB: not implemented")
+// LoadGeoDB loads the uncompressed MaxMind DB file at path as the "country"
+// or "asn" database of the process (ADR-043) and returns its metadata:
+//
+//	{"kind":"country","type":"DBIP-Country-Lite","buildEpoch":1764547200,"ipVersion":6}
+//
+// The databases belong to the process, not to an engine run: they stay
+// loaded across Start and Stop, and the flows opened after the call get
+// their geo from them. The database_type must contain "Country" (kind
+// "country") or "ASN" (kind "asn"). A new database replaces the previous
+// one of the same kind atomically; lookups in flight finish on the old
+// one, which is unmapped afterwards. On error the previous database stays
+// loaded. An empty path unloads the kind and returns {"kind":"<kind>"}.
+//
+// The file is memory-mapped: it must not be rewritten or truncated while
+// loaded. Write a new version under a new name, call LoadGeoDB, then
+// delete the old file. Call it from a background thread.
+func LoadGeoDB(kind string, path string) (meta string, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			meta, err = "", errors.New("loadGeoDB: internal error")
+		}
+	}()
+	m, err := geo.Default().Load(kind, path)
+	if err != nil {
+		return "", fmt.Errorf("loadGeoDB: %w", err)
+	}
+	return m.JSON(), nil
 }
 
-// LookupGeo looks up a JSON array of at most 4096 IP strings and returns a
-// JSON array of geo objects (ADR-043). Not implemented yet: it always
-// returns "[]" until M1-P6.
-func LookupGeo(ipsJSON string) string {
-	return "[]"
+// LookupGeo looks up a JSON array of at most 4096 IP strings in the loaded
+// databases and returns a JSON array with one object per valid address, in
+// input order (ADR-043):
+//
+//	[{"ip":"192.0.2.1","acc":"none"},
+//	 {"ip":"<public address>","cc":"US","asn":64500,"org":"Example Org","acc":"country"}]
+//
+// "ip" is the input string unchanged; cc, asn and org are omitted when
+// unknown; acc is "country" when the country is known and "none"
+// otherwise. Private and special addresses are never looked up (acc
+// "none"); with no database loaded a public address has "ip" only.
+// Strings that are not IP addresses are skipped. Malformed input (not a
+// JSON array of strings, more than 4096 elements, larger than 512 KiB)
+// returns "[]". It does not need a running engine; call it from a
+// background thread.
+func LookupGeo(ipsJSON string) (out string) {
+	defer func() {
+		if p := recover(); p != nil {
+			out = "[]"
+		}
+	}()
+	return geo.Default().LookupJSON(ipsJSON)
 }
 
 // Stats returns a JSON snapshot of the engine counters:
@@ -205,7 +244,8 @@ func LookupGeo(ipsJSON string) string {
 //	 "dialErrorsV4":0,"dialErrorsV6":4,
 //	 "dialErrorsBy":{"refused":0,"timeout":0,"unreachable":4,"permission":0,"other":0},
 //	 "networkChanges":1,"goroutines":57,"goHeapBytes":7340032,
-//	 "flowsOpened":534,"uidUnknown":2,"eventsDropped":0}
+//	 "flowsOpened":534,"uidUnknown":2,"eventsDropped":0,
+//	 "geo":{"country":true,"asn":true}}
 //
 // dialErrors counts the failed upstream dials other than protection
 // failures (protectErrors). dialErrorsV4 and dialErrorsV6 split them by IP
@@ -219,14 +259,15 @@ func LookupGeo(ipsJSON string) string {
 // which does not stop the world. flowsOpened counts the flows reported with
 // flow_open (failed dials included), uidUnknown those with UID -1 and
 // eventsDropped the events discarded because the queue was full (it must
-// stay 0).
+// stay 0). geo tells which GeoIP databases are loaded (LoadGeoDB).
 //
-// All counters are zero when the engine is not running. Later API levels
+// All counters are zero when the engine is not running; geo still reflects
+// the loaded databases. Later API levels
 // may add keys but never remove existing ones.
 func Stats() string {
 	e := current.Load()
 	if e == nil || !e.Running() {
-		return engine.Stats{}.JSON()
+		return engine.StoppedStats().JSON()
 	}
 	return e.Stats().JSON()
 }

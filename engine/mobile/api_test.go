@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/ThirdChildren/hopwatch/engine/internal/engine"
+	"github.com/ThirdChildren/hopwatch/engine/internal/testutil/mmdbfix"
 )
 
 func TestMain(m *testing.M) {
@@ -111,9 +112,9 @@ func TestStartStopLifecycle(t *testing.T) {
 		t.Fatalf("Stats: %v", err)
 	}
 	// 11 keys of api.1, 6 added in M1-P2 (dialErrorsBy is an object), 3
-	// in M1-P3.
-	if len(stats) != 20 {
-		t.Errorf("Stats has %d keys, want 20", len(stats))
+	// in M1-P3, 1 in M1-P6 (geo, an object).
+	if len(stats) != 21 {
+		t.Errorf("Stats has %d keys, want 21", len(stats))
 	}
 	if g := string(stats["goroutines"]); g == "0" || g == "" {
 		t.Errorf("goroutines = %q while running, want > 0", g)
@@ -231,11 +232,55 @@ func TestStartRejectsInvalidAPI2Keys(t *testing.T) {
 	}
 }
 
-func TestGeoStubs(t *testing.T) {
-	if meta, err := LoadGeoDB("country", "/nonexistent.mmdb"); err == nil || meta != "" {
-		t.Errorf("LoadGeoDB = (%q, %v), want a not implemented error", meta, err)
+// TestGeo: LoadGeoDB and LookupGeo on the process registry, independent
+// of Start and Stop, with synthetic databases.
+func TestGeo(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = LoadGeoDB("country", "")
+		_, _ = LoadGeoDB("asn", "")
+	})
+	country := mmdbfix.Write(t, "DBIP-Country-Lite", 6,
+		mmdbfix.Entry{CIDR: "11.0.0.0/8", Data: mmdbfix.Country("XA")})
+	asn := mmdbfix.Write(t, "DBIP-ASN-Lite (compat=GeoLite2-ASN)", 6,
+		mmdbfix.Entry{CIDR: "11.0.0.0/8", Data: mmdbfix.ASN(4200000001, "Synthetic Org A")})
+
+	meta, err := LoadGeoDB("country", country)
+	if want := `{"kind":"country","type":"DBIP-Country-Lite","buildEpoch":1764547200,"ipVersion":6}`; err != nil || meta != want {
+		t.Errorf("LoadGeoDB(country) = %s, %v; want %s", meta, err, want)
 	}
-	if got := LookupGeo(`["203.0.113.53"]`); got != "[]" {
-		t.Errorf("LookupGeo = %q, want []", got)
+	if _, err := LoadGeoDB("asn", asn); err != nil {
+		t.Errorf("LoadGeoDB(asn) = %v", err)
+	}
+	for _, c := range [][2]string{{"asn", country}, {"city", country}, {"country", "/nonexistent.mmdb"}} {
+		if meta, err := LoadGeoDB(c[0], c[1]); err == nil || meta != "" {
+			t.Errorf("LoadGeoDB(%s, %s) = (%q, %v), want an error", c[0], c[1], meta, err)
+		}
+	}
+
+	want := `[{"ip":"11.1.2.3","cc":"XA","asn":4200000001,"org":"Synthetic Org A","acc":"country"},{"ip":"10.0.0.1","acc":"none"}]`
+	if got := LookupGeo(`["11.1.2.3", "10.0.0.1", "bogus"]`); got != want {
+		t.Errorf("LookupGeo = %s, want %s", got, want)
+	}
+	for _, in := range []string{"", "{", `[1]`, `"11.1.2.3"`} {
+		if got := LookupGeo(in); got != "[]" {
+			t.Errorf("LookupGeo(%q) = %s, want []", in, got)
+		}
+	}
+
+	// Stats reports the databases even while the engine is stopped.
+	if IsRunning() {
+		t.Fatal("engine running")
+	}
+	var stats struct {
+		Geo struct{ Country, ASN bool } `json:"geo"`
+	}
+	if err := json.Unmarshal([]byte(Stats()), &stats); err != nil || !stats.Geo.Country || !stats.Geo.ASN {
+		t.Errorf("Stats().geo = %+v, %v; want both loaded", stats.Geo, err)
+	}
+	if meta, err := LoadGeoDB("asn", ""); err != nil || meta != `{"kind":"asn"}` {
+		t.Errorf("unload = %s, %v", meta, err)
+	}
+	if err := json.Unmarshal([]byte(Stats()), &stats); err != nil || !stats.Geo.Country || stats.Geo.ASN {
+		t.Errorf("Stats().geo after unload = %+v, %v", stats.Geo, err)
 	}
 }
