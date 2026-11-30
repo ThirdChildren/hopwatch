@@ -18,6 +18,7 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 
 	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
+	"github.com/ThirdChildren/hopwatch/engine/internal/sniff"
 )
 
 // tcpFlow is a forwarded TCP connection: the app side is a gVisor endpoint,
@@ -111,17 +112,25 @@ func (st *Stack) handleTCP(r *tcp.ForwarderRequest) {
 		defer st.wg.Done()
 		defer close(downDone)
 		defer st.recoverFlow("tcp", func() { f.abort(flow.ReasonError) })
-		f.copy(f.app, f.up, &st.cnt.BytesDown, f.rec.AddDown)
+		f.copy(f.app, f.up, &st.cnt.BytesDown, f.rec.AddDown, nil)
 	}()
-	f.copy(f.up, f.app, &st.cnt.BytesUp, f.rec.AddUp)
+	// The app -> upstream direction also names the flow (ADR-042).
+	var sn *sniff.Sniffer
+	if rec != nil {
+		s := sniff.New(open.Dst.Port())
+		sn = &s
+	}
+	f.copy(f.up, f.app, &st.cnt.BytesUp, f.rec.AddUp, sn)
 	// A half-closed flow stays open until the other direction ends too.
 	<-downDone
 }
 
 // copy moves data from src to dst. On EOF it propagates the half-close; on
 // any other error it aborts the flow (RST to both sides). Every chunk is
-// counted in the stack total and, through count, in the flow record.
-func (f *tcpFlow) copy(dst, src net.Conn, total *atomic.Int64, count func(int)) {
+// counted in the stack total and, through count, in the flow record. If sn
+// is not nil, every chunk is also handed to it after being written, until
+// its outcome is final: the data is never held back for it.
+func (f *tcpFlow) copy(dst, src net.Conn, total *atomic.Int64, count func(int), sn *sniff.Sniffer) {
 	bp := getBuf()
 	defer putBuf(bp)
 	buf := *bp
@@ -135,6 +144,9 @@ func (f *tcpFlow) copy(dst, src net.Conn, total *atomic.Int64, count func(int)) 
 			}
 			total.Add(int64(n))
 			count(n)
+			if sn != nil && !f.observe(sn, buf[:n]) {
+				sn = nil
+			}
 		}
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
@@ -143,6 +155,46 @@ func (f *tcpFlow) copy(dst, src net.Conn, total *atomic.Int64, count func(int)) 
 			}
 			f.abort(errorReason(rerr))
 			return
+		}
+	}
+}
+
+// observe hands a forwarded chunk to the sniffer and names the flow once
+// the outcome is final. It returns false when the sniffer is done; a panic
+// in the parser only ends sniffing, never the flow.
+func (f *tcpFlow) observe(sn *sniff.Sniffer, p []byte) (more bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			more = false
+			f.st.log.Error("recovered panic in flow", "component", "sniff")
+			if f.st.cfg.OnPanic != nil {
+				f.st.cfg.OnPanic("sniff")
+			}
+		}
+	}()
+	if !sn.Feed(p) {
+		return true
+	}
+	nameFlow(f.rec, sn.Result())
+	return false
+}
+
+// nameFlow reports a sniffer outcome on the flow record (ADR-042): ALPN
+// and ECH for a ClientHello, the name with priority sni > http > dns. With
+// ECH the outer server_name only names a flow that has no name yet: the
+// name from the DNS cache wins, and the outer name may be a public name or,
+// with GREASE ECH, the real one (ADR-066).
+func nameFlow(rec *flow.Record, res sniff.Result) {
+	switch res.Proto {
+	case sniff.TLS:
+		rec.SetTLS(res.ALPN, res.ECH)
+		if res.Host == "" || (res.ECH && rec.Meta().Domain != "") {
+			return
+		}
+		rec.SetDomain(res.Host, flow.DomainSNI)
+	case sniff.HTTP:
+		if res.Host != "" {
+			rec.SetDomain(res.Host, flow.DomainHTTP)
 		}
 	}
 }
