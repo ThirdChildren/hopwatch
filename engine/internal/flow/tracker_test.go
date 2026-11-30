@@ -217,6 +217,74 @@ func TestCloseClosesEveryFlow(t *testing.T) {
 	}
 }
 
+// slowOpenEmitter is an Emitter that, on the first flow_open, signals
+// entered and waits for release before recording it: it widens the gap
+// between the registration of a flow and its flow_open.
+type slowOpenEmitter struct {
+	recorder
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (e *slowOpenEmitter) Emit(ev *Event) {
+	if ev.Kind == KindOpen {
+		e.once.Do(func() {
+			close(e.entered)
+			select {
+			case <-e.release:
+			case <-time.After(3 * time.Second):
+			}
+		})
+	}
+	e.recorder.Emit(ev)
+}
+
+// TestCloseRacingOpenKeepsOrder: a Close that runs while a flow is being
+// opened (Stop after a stack timeout) must not emit its flow_close before
+// its flow_open, and no event of the flow may follow the return of Close
+// (the engine closes the event queue right after it).
+func TestCloseRacingOpenKeepsOrder(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		em := &slowOpenEmitter{entered: make(chan struct{}), release: make(chan struct{})}
+		tr := NewTracker(em, Options{UpdateInterval: time.Hour})
+		opened := make(chan struct{})
+		go func() {
+			defer close(opened)
+			o := Open{Proto: ProtoTCP, Src: appSrc, Dst: dst, UID: 1}
+			if failed {
+				tr.Failed(o, ReasonDialFailed, "other")
+			} else {
+				tr.Open(o)
+			}
+		}()
+		<-em.entered
+		closed := make(chan struct{})
+		var atClose int
+		go func() {
+			defer close(closed)
+			tr.Close(ReasonStop)
+			atClose = len(em.events())
+		}()
+		// Give Close the time to overtake the pending flow_open; with the
+		// right locking it waits for it instead.
+		select {
+		case <-closed:
+		case <-time.After(100 * time.Millisecond):
+		}
+		close(em.release)
+		<-opened
+		<-closed
+		evs := em.events()
+		if len(evs) != 2 || evs[0].Kind != KindOpen || evs[1].Kind != KindClose || evs[0].ID != evs[1].ID {
+			t.Errorf("failed=%v: events = %+v, want flow_open then flow_close", failed, evs)
+		}
+		if atClose != len(evs) {
+			t.Errorf("failed=%v: %d of %d events emitted after Close returned", failed, len(evs)-atClose, len(evs))
+		}
+	}
+}
+
 func TestNilTrackerAndRecord(t *testing.T) {
 	var tr *Tracker
 	r := tr.Open(Open{})

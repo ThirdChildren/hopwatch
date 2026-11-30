@@ -199,8 +199,34 @@ func TestBatcherInterval(t *testing.T) {
 	if got := b.delivered.Load(); got != 1 {
 		t.Errorf("%d payloads, want 1", got)
 	}
+	// An empty wakeup delivers nothing, so payloads alone would not show a
+	// timer that keeps running.
+	if got := b.wakeups.Load(); got != 1 {
+		t.Errorf("%d timer wakeups, want 1", got)
+	}
 	if sizes := s.sizes(); len(sizes) != 1 || sizes[0] != 10 {
 		t.Errorf("payload sizes %v, want [10]", sizes)
+	}
+}
+
+// TestBatcherFatalAndBacklogAtOnce: a fatal engine_error does not wait for
+// the batch interval, and the backlog ahead of it goes out in consecutive
+// full payloads (ADR-065 points 1 and 4).
+func TestBatcherFatalAndBacklogAtOnce(t *testing.T) {
+	s := &gateSink{}
+	b := newBatcher(s, time.Hour, quietLog())
+	defer b.close()
+	const n = 2*MaxEventsPerPayload + 500
+	for i := range n {
+		b.Emit(update(uint32(i+1), 1))
+	}
+	b.emitError(CodeTunRead, true, "fatal")
+	waitUntil(t, "backlog and fatal error", func() bool { return len(s.all()) == n+1 })
+	if sizes := s.sizes(); len(sizes) != 3 || sizes[0] != MaxEventsPerPayload || sizes[1] != MaxEventsPerPayload {
+		t.Errorf("payload sizes %v, want [%d %d %d]", sizes, MaxEventsPerPayload, MaxEventsPerPayload, n+1-2*MaxEventsPerPayload)
+	}
+	if evs := s.all(); evs[len(evs)-1]["t"] != "engine_error" {
+		t.Errorf("last event = %v, want the fatal engine_error", evs[len(evs)-1])
 	}
 }
 

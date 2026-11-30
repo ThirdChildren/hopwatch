@@ -75,6 +75,9 @@ type batcher struct {
 	totalDropped atomic.Int64
 	// delivered counts the payloads handed to the sink (tests).
 	delivered atomic.Int64
+	// wakeups counts the expirations of the batch timer (tests: it never
+	// fires while nothing is queued, ADR-065 point 6).
+	wakeups atomic.Int64
 
 	kick     chan struct{} // the queue became non-empty
 	urgent   chan struct{} // deliver now (fatal errors)
@@ -204,6 +207,7 @@ func (b *batcher) run() {
 		t := time.NewTimer(b.interval)
 		select {
 		case <-t.C:
+			b.wakeups.Add(1)
 		case <-b.urgent:
 			t.Stop()
 		case <-b.stop:

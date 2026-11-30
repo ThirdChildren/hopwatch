@@ -20,7 +20,8 @@ import (
 )
 
 // Emitter receives the flow events. Emit must never block: it runs on the
-// forwarding goroutines (it may drop the event, see the engine batcher).
+// forwarding goroutines, sometimes under the tracker lock (it may drop the
+// event, see the engine batcher). It must not call back into the Tracker.
 type Emitter interface {
 	Emit(ev *Event)
 }
@@ -121,13 +122,14 @@ func (t *Tracker) Open(o Open) *Record {
 		return nil
 	}
 	r := t.newRecord(o)
+	// flow_open is emitted under t.mu (Emit never blocks): a concurrent
+	// Close cannot emit flow_close(stop) for r before it.
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.closed {
-		t.mu.Unlock()
 		return nil
 	}
 	t.active[r.ID] = r
-	t.mu.Unlock()
 	t.emitOpen(r)
 	return r
 }
@@ -138,10 +140,10 @@ func (t *Tracker) Failed(o Open, reason Reason, err string) {
 	if t == nil {
 		return
 	}
+	// Under t.mu, like Open: no event of the flow follows Close.
 	t.mu.Lock()
-	closed := t.closed
-	t.mu.Unlock()
-	if closed {
+	defer t.mu.Unlock()
+	if t.closed {
 		return
 	}
 	r := t.newRecord(o)

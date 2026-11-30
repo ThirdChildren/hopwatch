@@ -17,6 +17,7 @@ import (
 
 	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 	"github.com/ThirdChildren/hopwatch/engine/internal/testutil/netpair"
+	"github.com/ThirdChildren/hopwatch/engine/internal/upstream"
 )
 
 // flowRecorder is a flow.Emitter keeping every event.
@@ -236,9 +237,35 @@ func TestOwnerUIDOncePerFlow(t *testing.T) {
 	}
 }
 
-// TestSlowOwnerUIDRunsWithTheDial: OwnerUID does not answer until the
-// upstream server has accepted the connection. If the lookup ran before
-// the dial instead of beside it, this would never happen.
+// hookDialer runs a hook before delegating each dial.
+type hookDialer struct {
+	upstream.Dialer
+	beforeTCP, beforeUDP func(ctx context.Context) error
+}
+
+func (d hookDialer) DialTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+	if d.beforeTCP != nil {
+		if err := d.beforeTCP(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return d.Dialer.DialTCP(ctx, dst)
+}
+
+func (d hookDialer) DialUDP(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+	if d.beforeUDP != nil {
+		if err := d.beforeUDP(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return d.Dialer.DialUDP(ctx, dst)
+}
+
+// TestSlowOwnerUIDRunsWithTheDial: the dial does not start until OwnerUID
+// has been called, and OwnerUID does not answer until the upstream server
+// has accepted the connection. Only a lookup running beside the dial meets
+// both; a lookup before the dial, or after it, stalls until a timeout and
+// fails the test (deterministically, without relying on durations).
 func TestSlowOwnerUIDRunsWithTheDial(t *testing.T) {
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -255,9 +282,23 @@ func TestSlowOwnerUIDRunsWithTheDial(t *testing.T) {
 		_, _ = io.Copy(c, c)
 		_ = c.Close()
 	}()
-	e, rec, oracle := newFlowEnv(t, Config{}, time.Hour)
+	uidCalled := make(chan struct{})
+	var uidOnce sync.Once
+	var dialSawUID atomic.Bool
+	gate := hookDialer{Dialer: loopbackDialer(allowAll), beforeTCP: func(ctx context.Context) error {
+		select {
+		case <-uidCalled:
+			dialSawUID.Store(true)
+		case <-time.After(3 * time.Second):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return nil
+	}}
+	e, rec, oracle := newFlowEnv(t, Config{Dialer: gate}, time.Hour)
 	var waited atomic.Bool
 	oracle.fn = func(int, netip.AddrPort, netip.AddrPort) int32 {
+		uidOnce.Do(func() { close(uidCalled) })
 		select {
 		case <-accepted:
 			waited.Store(true)
@@ -277,9 +318,13 @@ func TestSlowOwnerUIDRunsWithTheDial(t *testing.T) {
 	if !waited.Load() {
 		t.Fatal("OwnerUID did not see the upstream connection: the lookup delayed the dial")
 	}
-	// The app handshake waits for the UID (50 ms), not for UID + dial.
-	if elapsed < 50*time.Millisecond {
-		t.Errorf("app connected after %v, before OwnerUID returned", elapsed)
+	if !dialSawUID.Load() {
+		t.Fatal("the dial started before OwnerUID was called: the lookup did not run beside the dial")
+	}
+	// The app handshake waits for the UID (50 ms), not for UID + dial, nor
+	// for the 2 s UID timeout (a wait for the UID before the dial).
+	if elapsed < 50*time.Millisecond || elapsed > time.Second {
+		t.Errorf("app connected after %v, want between OwnerUID (50 ms) and 1 s", elapsed)
 	}
 	if o := rec.ofKind(flow.KindOpen); len(o) != 1 || o[0].UID != 4242 {
 		t.Errorf("flow_open = %+v, want uid 4242", o)
@@ -324,6 +369,71 @@ func TestOwnerUIDTimeoutAndPanic(t *testing.T) {
 	}
 	if got := e.st.cfg.Flows.UIDUnknown(); got != 2 {
 		t.Errorf("UIDUnknown = %d, want 2", got)
+	}
+}
+
+// TestUDPOwnerUIDBeforeDial: for UDP, OwnerUID is called before the
+// upstream dial (ADR-041): a short exchange may be over once it returns.
+func TestUDPOwnerUIDBeforeDial(t *testing.T) {
+	srv := echoUDP(t)
+	var oracle *uidOracle
+	var callsAtDial atomic.Int32
+	callsAtDial.Store(-1)
+	d := hookDialer{Dialer: loopbackDialer(allowAll), beforeUDP: func(context.Context) error {
+		callsAtDial.Store(int32(len(oracle.callList())))
+		return nil
+	}}
+	e, _, o := newFlowEnv(t, Config{Dialer: d}, time.Hour)
+	oracle = o
+	u, err := e.app.DialUDP(netip.AddrPortFrom(remoteV4, srv.Port()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = u.Close() }()
+	udpRoundTrip(t, u, []byte("q"))
+	if got := callsAtDial.Load(); got != 1 {
+		t.Errorf("OwnerUID calls when the UDP dial started = %d, want 1", got)
+	}
+}
+
+// TestFlowOpenTsIsFirstPacket: flow_open.ts is the arrival of the first
+// packet, not the end of the dial (ADR-063 point 3). The tracker clock is
+// fake and the dialer moves it forward.
+func TestFlowOpenTsIsFirstPacket(t *testing.T) {
+	tsrv, usrv := echoTCP(t), echoUDP(t)
+	first := time.UnixMilli(1_000_000)
+	var clock atomic.Int64
+	clock.Store(first.UnixMilli())
+	advance := func(context.Context) error {
+		clock.Store(first.Add(time.Hour).UnixMilli())
+		return nil
+	}
+	rec := &flowRecorder{}
+	tr := flow.NewTracker(rec, flow.Options{UpdateInterval: time.Hour, Now: func() time.Time { return time.UnixMilli(clock.Load()) }})
+	t.Cleanup(func() { tr.Close(flow.ReasonStop) })
+	e := newEnv(t, Config{Flows: tr, Dialer: hookDialer{Dialer: loopbackDialer(allowAll), beforeTCP: advance, beforeUDP: advance}})
+
+	c, err := e.dialTCP(netip.AddrPortFrom(remoteV4, tsrv.Port()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	roundTripTCP(t, c, "t")
+	clock.Store(first.UnixMilli())
+	u, err := e.app.DialUDP(netip.AddrPortFrom(remoteV4, usrv.Port()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = u.Close() }()
+	udpRoundTrip(t, u, []byte("u"))
+	opens := rec.ofKind(flow.KindOpen)
+	if len(opens) != 2 {
+		t.Fatalf("flow_open events = %+v, want 2", opens)
+	}
+	for _, o := range opens {
+		if o.Ts != first.UnixMilli() {
+			t.Errorf("flow_open proto %d ts = %d, want %d (first packet, before the dial)", o.Proto, o.Ts, first.UnixMilli())
+		}
 	}
 }
 

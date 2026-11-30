@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.uber.org/goleak"
+	"golang.org/x/sys/unix"
 
 	"github.com/ThirdChildren/hopwatch/engine/internal/testutil/netpair"
 )
@@ -160,6 +161,47 @@ func TestStopClosesEveryFlowBeforeReturning(t *testing.T) {
 	goleak.VerifyNone(t)
 }
 
+// TestFatalStopClosesFlowsWithStop: after a fatal TUN error the engine
+// stops by itself and closes the open flows with stop (ADR-063 point 4),
+// delivered with the engine_error before Done.
+func TestFatalStopClosesFlowsWithStop(t *testing.T) {
+	ts, us := echoServers(t)
+	h := newHarness(t, batchConfig(10_000), &fakeController{})
+	c, err := h.dial(ts.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	roundTrip(t, c, "x")
+	u, err := h.app.DialUDP(netip.AddrPortFrom(remote, us.Port()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = u.Close() }()
+	roundTrip(t, u, "y")
+	if err := unix.Shutdown(h.appFd, unix.SHUT_RDWR); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-h.eng.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("engine did not stop after a TUN failure")
+	}
+	evs := h.sink.snapshot()
+	if len(ofType(evs, "engine_error")) != 1 {
+		t.Errorf("events = %v, want one engine_error", evs)
+	}
+	closes := ofType(evs, "flow_close")
+	if len(closes) != 2 {
+		t.Fatalf("flow_close events = %v, want 2", closes)
+	}
+	for _, cl := range closes {
+		if cl["reason"] != "stop" {
+			t.Errorf("flow_close = %v, want stop", cl)
+		}
+	}
+}
+
 type zeroes struct{}
 
 func (zeroes) Read(p []byte) (int, error) {
@@ -168,8 +210,9 @@ func (zeroes) Read(p []byte) (int, error) {
 }
 
 // TestBackpressureDoesNotStallForwarding: while OnEvents is blocked, a TCP
-// transfer runs to completion; once the sink resumes it gets every event
-// of the flow, the close last with the full counters.
+// transfer runs to completion and its many updates merge into one queued
+// event; once the sink resumes it gets every event of the flow, the close
+// last with the full counters.
 func TestBackpressureDoesNotStallForwarding(t *testing.T) {
 	const size = 4 << 20
 	ts, _ := echoServers(t)
@@ -177,6 +220,9 @@ func TestBackpressureDoesNotStallForwarding(t *testing.T) {
 	cfg.FlowUpdateIntervalMs = MinFlowUpdateIntervalMs
 	gs := &gateSink{gate: make(chan struct{}), entered: make(chan struct{}, 1)}
 	h := newHarnessSink(t, cfg, &fakeController{}, gs)
+	// Below the 1 s minimum of the config, so that the transfer produces
+	// several updates to merge.
+	h.eng.flows.SetUpdateInterval(time.Millisecond)
 	released := false
 	release := func() {
 		if !released {
@@ -215,6 +261,11 @@ func TestBackpressureDoesNotStallForwarding(t *testing.T) {
 	if got := len(gs.all()); got != 0 {
 		t.Fatalf("%d events delivered while the sink was blocked", got)
 	}
+	// Queued: one merged flow_update and, if the flow has ended, its
+	// flow_close (the flow_open is in the blocked payload).
+	if w, p := h.eng.flows.Wakeups(), h.eng.events.pending(); w < 2 || p > 2 {
+		t.Errorf("%d update periods during the transfer left %d queued events, want >= 2 periods and <= 2 events", w, p)
+	}
 	release()
 	stop(t, h.eng)
 	evs := gs.all()
@@ -226,12 +277,34 @@ func TestBackpressureDoesNotStallForwarding(t *testing.T) {
 	if last["t"] != "flow_close" || last["reason"] != "fin" || last["up"] != float64(size) || last["down"] != float64(size) {
 		t.Errorf("last event = %v, want flow_close fin %d/%d", last, size, size)
 	}
-	updates := ofType(flowEvs, "flow_update")
-	if len(updates) > 1 {
-		t.Errorf("%d flow_update events queued while blocked, want them merged into at most 1", len(updates))
-	}
 	if d := h.eng.Stats().EventsDropped; d != 0 {
 		t.Errorf("EventsDropped = %d", d)
+	}
+}
+
+// TestEventsDroppedInStats: events beyond the queue limit are counted in
+// Stats.eventsDropped and reported by events_dropped at the head of the
+// next payload.
+func TestEventsDroppedInStats(t *testing.T) {
+	gs := &gateSink{}
+	h := newHarnessSink(t, batchConfig(10_000), &fakeController{}, gs)
+	h.eng.events.mu.Lock()
+	h.eng.events.limit = 2
+	h.eng.events.mu.Unlock()
+	for range 3 {
+		if c, err := h.dial(closedPort(t)); err == nil {
+			_ = c.Close()
+		}
+	}
+	// Three failed dials: six events, two queued (no payload before the
+	// 10 s interval), four dropped.
+	if s := h.eng.Stats(); s.EventsDropped != 4 || s.FlowsOpened != 3 {
+		t.Errorf("EventsDropped/FlowsOpened = %d/%d, want 4/3", s.EventsDropped, s.FlowsOpened)
+	}
+	stop(t, h.eng)
+	evs := gs.all()
+	if len(evs) != 3 || evs[0]["t"] != "events_dropped" || evs[0]["n"] != 4.0 {
+		t.Errorf("events = %v, want events_dropped (n=4) and the first failed flow", evs)
 	}
 }
 
@@ -276,10 +349,10 @@ func TestNoWakeupsAtRest(t *testing.T) {
 	// The open and the update of the first second go out, then nothing.
 	waitUntil(t, "first update", func() bool { return len(ofType(h.sink.snapshot(), "flow_update")) == 1 })
 	time.Sleep(200 * time.Millisecond)
-	wakeups, payloads := h.eng.flows.Wakeups(), h.eng.events.delivered.Load()
+	wakeups, batchWakeups := h.eng.flows.Wakeups(), h.eng.events.wakeups.Load()
 	time.Sleep(2500 * time.Millisecond)
-	if w, p := h.eng.flows.Wakeups(), h.eng.events.delivered.Load(); w != wakeups || p != payloads {
-		t.Errorf("at rest: update timer %d -> %d, payloads %d -> %d", wakeups, w, payloads, p)
+	if w, b := h.eng.flows.Wakeups(), h.eng.events.wakeups.Load(); w != wakeups || b != batchWakeups {
+		t.Errorf("at rest: update timer %d -> %d, batch timer %d -> %d", wakeups, w, batchWakeups, b)
 	}
 }
 
