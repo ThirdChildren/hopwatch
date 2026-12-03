@@ -17,8 +17,8 @@
 # month with `make geodata-update MONTH=YYYY-MM`, which prints the SHA1 of the
 # decompressed .mmdb (the value DB-IP publishes as SHA1SUM) and the SHA-256 of
 # the .gz, and rewrites only these lines after confirmation.
-dbip-country-lite-2026-11.mmdb.gz https://download.db-ip.com/free/dbip-country-lite-2026-11.mmdb.gz 75fe430010f6d38a8c4331c202bf0df6ce3221a6e6d823b9e5a6d951e4cf9758 android/app/src/main/assets/geo/dbip-country-lite.mmdb
-dbip-asn-lite-2026-11.mmdb.gz https://download.db-ip.com/free/dbip-asn-lite-2026-11.mmdb.gz 36a8c45136877d8df48ad371de6c9c97c861dedd356277f30de730c16fc0f928 android/app/src/main/assets/geo/dbip-asn-lite.mmdb
+dbip-country-lite-2026-12.mmdb.gz https://download.db-ip.com/free/dbip-country-lite-2026-12.mmdb.gz 377db6bea7629904eace4bfc84291d1bf9008bc05c71a1b24af2ffa37b10c521 android/app/src/main/assets/geo/dbip-country-lite.mmdb
+dbip-asn-lite-2026-12.mmdb.gz https://download.db-ip.com/free/dbip-asn-lite-2026-12.mmdb.gz 40a9148609ed5ac359333ef25ded3c15d96ec81f5a54379e2b656c35f56fb83f android/app/src/main/assets/geo/dbip-asn-lite.mmdb
 #
 # Natural Earth Admin 0 Countries 1:50m (public domain), tag v5.1.2 of
 # nvkelso/natural-earth-vector, pinned by its commit. Natural Earth publishes
