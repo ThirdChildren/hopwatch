@@ -94,11 +94,26 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            HomeEffect.StopVpn -> startService(vpnIntent(HopVpnService.ACTION_STOP))
-            HomeEffect.RefreshVpn -> startService(vpnIntent(HopVpnService.ACTION_REFRESH))
-            HomeEffect.OpenAppSettings -> openAppSettings()
-            HomeEffect.OpenVpnSettings -> openSettings(Intent(Settings.ACTION_VPN_SETTINGS))
-            is HomeEffect.RequestPermissions -> requestPermissionsThenStart(effect.includeLocalNetwork)
+
+            HomeEffect.StopVpn -> {
+                startService(vpnIntent(HopVpnService.ACTION_STOP))
+            }
+
+            HomeEffect.RefreshVpn -> {
+                startService(vpnIntent(HopVpnService.ACTION_REFRESH))
+            }
+
+            HomeEffect.OpenAppSettings -> {
+                openAppSettings()
+            }
+
+            HomeEffect.OpenVpnSettings -> {
+                openSettings(Intent(Settings.ACTION_VPN_SETTINGS))
+            }
+
+            is HomeEffect.RequestPermissions -> {
+                requestPermissionsThenStart(effect.includeLocalNetwork)
+            }
         }
     }
 

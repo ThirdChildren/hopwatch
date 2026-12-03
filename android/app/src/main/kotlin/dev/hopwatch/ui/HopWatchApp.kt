@@ -21,7 +21,10 @@ private enum class Destination { HOME, ABOUT }
 fun HopWatchApp(homeViewModel: HomeViewModel) {
     var destination by rememberSaveable { mutableStateOf(Destination.HOME) }
     when (destination) {
-        Destination.HOME -> HomeRoute(viewModel = homeViewModel, onOpenAbout = { destination = Destination.ABOUT })
+        Destination.HOME -> {
+            HomeRoute(viewModel = homeViewModel, onOpenAbout = { destination = Destination.ABOUT })
+        }
+
         Destination.ABOUT -> {
             BackHandler { destination = Destination.HOME }
             AboutScreen(onBack = { destination = Destination.HOME })

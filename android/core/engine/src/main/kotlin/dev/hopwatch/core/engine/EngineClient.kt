@@ -306,8 +306,10 @@ public class EngineClient(
                     ended = maxOf(ended, item.runId)
                     deliver { consumer.runEnded(item.runId) }
                 }
-                is Item.Batch ->
+
+                is Item.Batch -> {
                     if (item.runId <= ended) stalePayloads.incrementAndGet() else handle(item)
+                }
             }
         }
     }

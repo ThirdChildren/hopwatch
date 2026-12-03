@@ -22,6 +22,7 @@ dependencies {
     compileOnly(libs.android.gradle.api)
     compileOnly(libs.kotlin.gradle.plugin.api)
     compileOnly(libs.room3.gradle.plugin)
+    compileOnly(libs.ktlint.gradle.plugin)
 }
 
 gradlePlugin {

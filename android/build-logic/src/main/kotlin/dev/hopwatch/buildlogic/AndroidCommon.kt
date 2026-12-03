@@ -9,6 +9,7 @@ import org.gradle.api.artifacts.VersionCatalogsExtension
 import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.getByType
 import org.jetbrains.kotlin.gradle.dsl.KotlinBaseExtension
+import org.jlleitschuh.gradle.ktlint.KtlintExtension
 
 internal const val MIN_SDK = 29
 
@@ -45,8 +46,10 @@ internal fun Project.configureAndroidCommon(android: CommonExtension) {
         jvmToolchain(17)
     }
 
-    // No ktlint version here, as in M0: the modules use the ktlint-gradle default
-    // (1.5.0), while the root project and build-logic use the catalog's `ktlint`.
-    // Aligning them changes the rules applied to existing code (P0b handoff).
+    // Same ktlint as the root project and build-logic (the catalog's `ktlint`),
+    // not the ktlint-gradle default.
     pluginManager.apply("org.jlleitschuh.gradle.ktlint")
+    extensions.configure<KtlintExtension> {
+        version.set(libs.findVersion("ktlint").get().requiredVersion)
+    }
 }

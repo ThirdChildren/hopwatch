@@ -244,17 +244,36 @@ private fun vpnStatusText(vpn: VpnState): Pair<String, Color> {
 @StringRes
 private fun errorText(error: VpnState.Error): Int =
     when (error.reason) {
-        VpnError.CONSENT_MISSING -> R.string.vpn_error_consent
-        VpnError.NETWORK_PERMISSION_DENIED -> R.string.vpn_error_network_permission
-        VpnError.TUN_FAILED -> R.string.vpn_error_tun
-        VpnError.ENGINE_INCOMPATIBLE -> R.string.vpn_error_incompatible
-        VpnError.ENGINE_UNAVAILABLE -> R.string.vpn_error_unavailable
-        VpnError.ENGINE_START_FAILED -> R.string.vpn_error_start
-        VpnError.ENGINE_FAILED ->
+        VpnError.CONSENT_MISSING -> {
+            R.string.vpn_error_consent
+        }
+
+        VpnError.NETWORK_PERMISSION_DENIED -> {
+            R.string.vpn_error_network_permission
+        }
+
+        VpnError.TUN_FAILED -> {
+            R.string.vpn_error_tun
+        }
+
+        VpnError.ENGINE_INCOMPATIBLE -> {
+            R.string.vpn_error_incompatible
+        }
+
+        VpnError.ENGINE_UNAVAILABLE -> {
+            R.string.vpn_error_unavailable
+        }
+
+        VpnError.ENGINE_START_FAILED -> {
+            R.string.vpn_error_start
+        }
+
+        VpnError.ENGINE_FAILED -> {
             when (error.engineCode) {
                 EngineErrorCode.TUN_READ, EngineErrorCode.TUN_WRITE -> R.string.vpn_error_engine_tun
                 else -> R.string.vpn_error_engine
             }
+        }
     }
 
 @Composable
@@ -284,20 +303,27 @@ private fun EngineCard(status: EngineStatus) {
     SectionCard(title = R.string.home_engine_title) {
         val (text, color) =
             when (status) {
-                EngineStatus.Loading ->
+                EngineStatus.Loading -> {
                     stringResource(R.string.home_engine_loading) to MaterialTheme.colorScheme.onSurfaceVariant
-                is EngineStatus.Ready ->
+                }
+
+                is EngineStatus.Ready -> {
                     stringResource(R.string.home_engine_version, status.engineVersion) to
                         MaterialTheme.colorScheme.onSurface
-                is EngineStatus.Incompatible ->
+                }
+
+                is EngineStatus.Incompatible -> {
                     stringResource(
                         R.string.home_engine_incompatible,
                         status.engineVersion,
                         status.requiredApiLevel,
                     ) to
                         MaterialTheme.colorScheme.error
-                EngineStatus.Unavailable ->
+                }
+
+                EngineStatus.Unavailable -> {
                     stringResource(R.string.home_engine_unavailable) to MaterialTheme.colorScheme.error
+                }
             }
         Text(text = text, style = MaterialTheme.typography.bodyMedium, color = color)
     }

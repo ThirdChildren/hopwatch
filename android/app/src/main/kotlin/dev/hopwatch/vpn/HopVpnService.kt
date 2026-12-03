@@ -86,9 +86,15 @@ class HopVpnService : VpnService() {
                 refreshFlags()
                 if (isAlwaysOn()) markStopIgnored() else stopVpn(VpnState.Off)
             }
-            ACTION_REFRESH -> if (session == null) stopSelf(startId) else refreshFlags()
+
+            ACTION_REFRESH -> {
+                if (session == null) stopSelf(startId) else refreshFlags()
+            }
+
             // ACTION_START from the app, SERVICE_INTERFACE from always-on VPN.
-            else -> startVpn(fromApp = intent?.getBooleanExtra(EXTRA_FROM_APP, false) == true)
+            else -> {
+                startVpn(fromApp = intent?.getBooleanExtra(EXTRA_FROM_APP, false) == true)
+            }
         }
         // After a crash only the always-on VPN restarts the service (docs/plans/M0.md §5).
         return START_NOT_STICKY
@@ -163,10 +169,22 @@ class HopVpnService : VpnService() {
         val result = graph.engineClient.start(config, controller, ::establishTun)
         val runId =
             when (result) {
-                is StartResult.Started -> result.runId
-                is StartResult.Incompatible -> return stopVpn(VpnState.Error(VpnError.ENGINE_INCOMPATIBLE))
-                StartResult.Unavailable -> return stopVpn(VpnState.Error(VpnError.ENGINE_UNAVAILABLE))
-                StartResult.Failed -> return stopVpn(VpnState.Error(VpnError.ENGINE_START_FAILED))
+                is StartResult.Started -> {
+                    result.runId
+                }
+
+                is StartResult.Incompatible -> {
+                    return stopVpn(VpnState.Error(VpnError.ENGINE_INCOMPATIBLE))
+                }
+
+                StartResult.Unavailable -> {
+                    return stopVpn(VpnState.Error(VpnError.ENGINE_UNAVAILABLE))
+                }
+
+                StartResult.Failed -> {
+                    return stopVpn(VpnState.Error(VpnError.ENGINE_START_FAILED))
+                }
+
                 StartResult.TunUnavailable -> {
                     val reason = if (prepare(this) != null) VpnError.CONSENT_MISSING else VpnError.TUN_FAILED
                     return stopVpn(VpnState.Error(reason))

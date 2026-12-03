@@ -54,6 +54,7 @@ androidx-paging-testing = { module = "androidx.paging:paging-testing", version.r
 android-gradle-api = { module = "com.android.tools.build:gradle-api", version.ref = "agp" }
 kotlin-gradle-plugin-api = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin-api", version.ref = "kotlin" }
 room3-gradle-plugin = { module = "androidx.room3:room3-gradle-plugin", version.ref = "room3" }
+ktlint-gradle-plugin = { module = "org.jlleitschuh.gradle:ktlint-gradle", version.ref = "ktlintGradle" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

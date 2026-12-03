@@ -48,7 +48,10 @@ class UnderlyingNetworkTracker(
                     networks[event.id] = event.rank
                 }
             }
-            is NetworkEvent.Lost -> networks.remove(event.id)
+
+            is NetworkEvent.Lost -> {
+                networks.remove(event.id)
+            }
         }
         val bestRank = networks.values.maxOrNull() ?: return false
         val current = networks.entries.last { it.value == bestRank }.key
