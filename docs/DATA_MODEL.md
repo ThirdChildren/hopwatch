@@ -49,9 +49,10 @@ Una riga per esecuzione del motore (avvio della VPN).
 | dstIp | TEXT | |
 | dstPort | INT | |
 | domain | TEXT? | |
-| domainSrc | TEXT | `sni`, `http`, `dns`, `none` (`quic` da M2) |
+| domainSrc | TEXT | `sni`, `http`, `dns`, `sni_outer` (nome esterno di un ClientHello con ECH, incerto), `none` (`quic` da M2) |
 | alpn | TEXT? | primo ALPN del ClientHello |
 | ech | BOOL | ClientHello con ECH |
+| echFront | TEXT? | nome esterno di un ClientHello con ECH riconosciuto come `public_name` ECH (fronte, non la destinazione; ADR-066) |
 | cc | TEXT? | paese (ISO 3166-1 alpha-2) |
 | asn | INT? | |
 | asOrg | TEXT? | organizzazione dell'ASN |
