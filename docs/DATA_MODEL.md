@@ -51,10 +51,12 @@ Una riga per esecuzione del motore (avvio della VPN).
 | dstIp | TEXT | |
 | dstPort | INT | |
 | domain | TEXT? | |
-| domainSrc | TEXT | `sni`, `http`, `dns`, `sni_outer` (nome esterno di un ClientHello con ECH, incerto), `none` (`quic` da M2) |
+| domainSrc | TEXT | `sni`, `http`, `sni_outer` (nome esterno di un ClientHello con ECH che non è un fronte noto; precedenza sul DNS, ADR-075), `dns`, `none` (`quic` da M2) |
+| dnsName | TEXT? | nome della cache IP→nome del motore per `dstIp`, sempre conservato anche se `domain` viene da un'altra sorgente (ADR-075) |
 | alpn | TEXT? | primo ALPN del ClientHello |
 | ech | BOOL | ClientHello con ECH |
-| echFront | TEXT? | nome esterno di un ClientHello con ECH riconosciuto come `public_name` ECH (fronte, non la destinazione; ADR-066) |
+| sniOuter | TEXT? | `server_name` esterno di un ClientHello con ECH, sempre conservato (anche quando è un fronte; ADR-075) |
+| echFront | TEXT? | nome esterno riconosciuto come fronte ECH noto (tabella curata del motore o `public_name` ECH; di solito non la destinazione; ADR-066, ADR-075) |
 | cc | TEXT? | paese (ISO 3166-1 alpha-2) |
 | asn | INT? | |
 | asOrg | TEXT? | organizzazione dell'ASN |
@@ -91,6 +93,17 @@ Nessun contatore di pacchetti (il forwarder lavora sugli stream, ADR-040). Per l
 
 Indici: `(ts)`, `(qname)`.
 
+### `ech_public_names` (ADR-075)
+`public_name` ECH imparati dai record DNS `HTTPS`/`SVCB` (campo `ech` degli eventi `dns`), ripassati al motore a ogni `Start` (chiave `echFronts`) perché i fronti restino riconosciuti dopo un riavvio. La tabella curata dei fronti sta nel motore, non qui.
+
+| campo | tipo | note |
+|---|---|---|
+| name | TEXT PK | nome DNS validato dal motore |
+| firstSeen | INT ms | prima risposta che lo pubblica |
+| lastSeen | INT ms | ultima risposta che lo pubblica (upsert dall'ingestor) |
+
+A `Start` si passano i nomi più recenti per `lastSeen`, al massimo 1024 e 32 KiB di JSON. Mai nello snapshot né in un export.
+
 ### `reference_snapshots` (scheda 11)
 | campo | tipo | note |
 |---|---|---|
@@ -109,6 +122,7 @@ Riga di `flows` ≈ 200 B più i 7 indici ≈ 400 B; `dns_queries` ≈ 230 B con
 - `flows` e `dns_queries`: 30 giorni di default, configurabili 7–365.
 - Job nel writer al massimo una volta ogni 24 h e all'avvio di una sessione, a blocchi di 5000 righe; nessun WorkManager.
 - `cutoff = min(now − giorni, inizio della registrazione di riferimento attiva)`: durante una registrazione non si cancella nulla del periodo.
+- `ech_public_names`: righe con `lastSeen` più vecchio di min(giorni di retention, 30) cancellate dallo stesso job (ADR-075), anche durante una registrazione di riferimento.
 - `sessions`, `apps`, `app_versions`, `reference_snapshots`: non toccate dalla retention (le elimina l'utente).
 
 ## Tabelle previste nelle milestone successive

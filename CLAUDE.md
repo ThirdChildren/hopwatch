@@ -252,6 +252,7 @@ Quando il piano di una milestone apre più passi indipendenti, la sessione princ
 4. `make ci` verde su `main`, push, CI di GitHub verde (`gh run watch <id> --exit-status`).
 5. Pulizia: `git worktree remove <percorso>`, `git branch -D m<N>/p<X>`, `rm -rf /var/tmp/hopwatch-build-p<X>`.
 6. §13 del piano aggiornata (stato, ADR assegnate, finding aperti, prossimo passo).
+7. Mai scrivere nel passaggio di consegne che la CI è verde prima di averne letto l'esito (`gh run watch` o `gh run view`).
 
 ---
 
