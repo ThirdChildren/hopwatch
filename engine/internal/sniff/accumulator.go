@@ -127,6 +127,13 @@ func (s *Sniffer) finish(res Result) {
 	s.http = httpState{}
 }
 
+// HostName validates a DNS name with the rules of the flow names (ADR-067:
+// ASCII labels of 1-63 [A-Za-z0-9_-], at most 253 characters, no IP
+// literal) and returns it in lower case without the trailing dot. Other
+// packages use it for the names that may be compared with a flow name,
+// such as the ECH public names.
+func HostName(b []byte) (string, bool) { return hostName(b) }
+
 // hostName validates a DNS name from a server_name or a Host header and
 // returns it in lower case. One trailing dot is accepted and removed. IP
 // literals (an all-numeric last label, or any ':' or '[') are rejected:

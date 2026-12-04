@@ -81,7 +81,7 @@
     <string name="about_natural_earth_body">Country borders: Natural Earth, public domain.</string>
     <string name="about_components_title">Open source components</string>
     <string name="about_gvisor">gVisor netstack: Apache License 2.0</string>
-    <string name="about_go">Go and the golang.org/x modules (sys, exp, time, mobile): 3-clause BSD license</string>
+    <string name="about_go">Go and the golang.org/x modules (sys, exp, time, net, mobile): 3-clause BSD license</string>
     <string name="about_btree">google/btree: Apache License 2.0</string>
     <string name="about_androidx">AndroidX, Jetpack Compose and Material 3: Apache License 2.0</string>
     <string name="about_kotlin">Kotlin, kotlinx.coroutines, kotlinx.serialization and other libraries (JetBrains annotations, JSpecify, Guava ListenableFuture): Apache License 2.0</string>

@@ -54,6 +54,14 @@
 //     UDP associations dropped) so that apps reconnect on the new network.
 //   - [UpdateConfig] changes dnsServers and flowUpdateIntervalMs while
 //     running.
+//   - With fakeDns set, UDP and TCP to port 53 of that address go to the
+//     fake DNS of the engine, which relays each query unchanged to the
+//     dnsServers (2 s per server, then the next one) and answers SERVFAIL
+//     itself when none answers; TCP to any other port of it (853
+//     included), or beyond 64 TCP connections at a time, is reset at once
+//     and UDP to another port dropped. dnsServers may not contain fakeDns,
+//     an address of its /30 nor a loopback address. Nothing is ever
+//     dialed towards fakeDns, and these exchanges are not flows.
 //   - [LoadGeoDB] loads the country and ASN databases into a registry of
 //     the process, independent of Start and Stop; the flows opened
 //     afterwards carry geo in flow_open. [LookupGeo] looks addresses up in
@@ -84,8 +92,15 @@
 // ({"cc":"US","asn":64500,"org":"Example Org","acc":"country"}) is the
 // location of the destination: fields omitted when unknown, acc "country"
 // or "none"; a private or special destination has {"acc":"none"} without
-// lookup, and geo is absent when no database is loaded. domain, domainSrc
-// (sni, http, dns or none), alpn and ech come from later M1 steps. flow_update carries absolute counters (payload bytes, up = app to
+// lookup, and geo is absent when no database is loaded. domain and
+// domainSrc (sni, http, dns, sni_outer or none) name the destination; alpn
+// and ech come from the TLS ClientHello. With ech true the outer
+// server_name is either echFront (a known ECH public name: the
+// client-facing server, usually not the destination, since the public
+// name is chosen by the domain owner and plain-text DNS can be spoofed)
+// or, if the flow has no
+// other name, the domain with domainSrc sni_outer (uncertain). flow_update
+// carries absolute counters (payload bytes, up = app to
 // upstream), only for flows with new bytes or metadata, at most once per
 // flowUpdateIntervalMs; a single timer serves all flows and does not run
 // while no flow changes. flow_close carries the final counters and reason:

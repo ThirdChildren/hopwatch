@@ -77,11 +77,12 @@ type Config struct {
 	// delivered to the EventSink. Range [MinBatchIntervalMs, MaxBatchIntervalMs].
 	BatchIntervalMs int `json:"batchIntervalMs"`
 	// FakeDNS is the IPv4 literal of the fake DNS server announced with
-	// addDnsServer, or "" (interception off, ADR-039). Used from M1-P5a.
+	// addDnsServer, or "" (interception off, ADR-039).
 	FakeDNS string `json:"fakeDns"`
 	// DNSServers are the DNS servers of the underlying network: up to
 	// MaxDNSServers IP literals (IPv6 with an optional %zone), port 53
-	// implied. Used from M1-P5a; changed with UpdateConfig.
+	// implied; the fake DNS relays the queries to them. Changed with
+	// UpdateConfig.
 	DNSServers []string `json:"dnsServers"`
 	// FlowUpdateIntervalMs is the minimum period of the flow_update events
 	// of a flow. Range [MinFlowUpdateIntervalMs, MaxFlowUpdateIntervalMs];
@@ -190,16 +191,42 @@ func (c Config) Validate() error {
 	if len(c.DNSServers) > MaxDNSServers {
 		return fmt.Errorf("%w: dnsServers has more than %d entries", ErrInvalidConfig, MaxDNSServers)
 	}
+	var tun netip.Prefix
+	if c.FakeDNS != "" {
+		fake, _ := ParseFakeDNS(c.FakeDNS) // checked above
+		tun = netip.PrefixFrom(fake, fakeDNSPrefixLen).Masked()
+	}
 	for i, s := range c.DNSServers {
-		if _, err := ParseDNSServer(s); err != nil {
+		a, err := ParseDNSServer(s)
+		if err != nil {
 			return fmt.Errorf("dnsServers[%d]: %w", i, err)
+		}
+		if tun.IsValid() && !relayableDNSServer(a, tun) {
+			return fmt.Errorf("dnsServers[%d]: %w: with fakeDns, entries must not be loopback nor in the TUN subnet of fakeDns", i, ErrInvalidConfig)
 		}
 	}
 	return nil
 }
 
+// fakeDNSPrefixLen is the prefix of the TUN subnet that holds fakeDns (the
+// /30 of HopVpnService: the app address and the fake DNS).
+const fakeDNSPrefixLen = 30
+
+// relayableDNSServer reports whether the relay of the fake DNS may send
+// queries to a: never to itself (fakeDns or any address of its TUN
+// subnet, which would loop through the TUN or reach nothing) nor to a
+// loopback or unspecified address (a resolver of the phone outside the
+// VPN, or the relay itself).
+func relayableDNSServer(a netip.Addr, tun netip.Prefix) bool {
+	a = a.Unmap()
+	return !a.IsLoopback() && !a.IsUnspecified() && !tun.Contains(a.WithZone(""))
+}
+
 // ParseFakeDNS parses the fakeDns value: a unicast IPv4 literal. Error
-// messages do not echo the value.
+// messages do not echo the value. With fakeDns set, dnsServers may not
+// contain fakeDns nor any address of its /30 (Validate): if the DNS server
+// of the real network uses that address or subnet, Kotlin must pick
+// another fakeDns (and TUN subnet).
 func ParseFakeDNS(s string) (netip.Addr, error) {
 	a, err := netip.ParseAddr(s)
 	if err != nil || !a.Is4() || !a.IsGlobalUnicast() {
@@ -223,6 +250,18 @@ func ParseDNSServer(s string) (netip.Addr, error) {
 		return netip.Addr{}, fmt.Errorf("%w: dnsServers entries must be unicast addresses", ErrInvalidConfig)
 	}
 	return a, nil
+}
+
+// dnsServerAddrs returns the parsed DNSServers of a validated Config;
+// invalid entries (impossible after Validate) are skipped.
+func (c Config) dnsServerAddrs() []netip.Addr {
+	out := make([]netip.Addr, 0, len(c.DNSServers))
+	for _, s := range c.DNSServers {
+		if a, err := ParseDNSServer(s); err == nil {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // SlogLevel returns the slog level matching LogLevel. It assumes a validated

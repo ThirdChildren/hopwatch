@@ -21,6 +21,9 @@ func TestStatsJSONKeys(t *testing.T) {
 		"dialErrorsV4", "dialErrorsV6", "networkChanges", "goroutines", "goHeapBytes",
 		// M1-P3 (api.2)
 		"flowsOpened", "uidUnknown", "eventsDropped",
+		// M1-P5a (api.2)
+		"dnsQueries", "dnsFailures", "dnsRejected", "echPublicNames", "udpFailedDropped",
+		"udpNegEntries",
 	}
 	// M1-P6 (api.2), besides dialErrorsBy: the only non-integer keys.
 	objects := map[string]string{

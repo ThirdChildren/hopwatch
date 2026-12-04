@@ -65,9 +65,10 @@ type EventSink interface {
 // mtu must be in [1280, 9000], logLevel one of debug, info, warn, error,
 // batchIntervalMs in [50, 10000] and flowUpdateIntervalMs in [1000, 60000].
 // fakeDns is a unicast IPv4 literal or "" (off, the default); dnsServers
-// holds up to 8 unicast IP literals (IPv6 with an optional %zone). The fake
-// DNS relay that uses them arrives in M1-P5a; dnsUpstream, dotServer and
-// dnsFallback in M1-P5c (ignored until then).
+// holds up to 8 unicast IP literals (IPv6 with an optional %zone), the DNS
+// servers of the underlying network to which the fake DNS relays the
+// queries in clear text. dnsUpstream, dotServer and dnsFallback arrive in
+// M1-P5c (ignored until then).
 //
 // If the TUN fails later (read or write error), the engine emits a fatal
 // engine_error event and stops by itself: IsRunning then returns false. The
@@ -168,7 +169,9 @@ func OnNetworkChanged() error {
 // dnsFallback from M1-P5c); other keys are ignored and a missing or null
 // key keeps its current value. Validation is the same as in Start: an
 // invalid value returns an error and leaves the configuration unchanged.
-// A new flowUpdateIntervalMs applies from the next update period. The app
+// A new flowUpdateIntervalMs applies from the next update period, new
+// dnsServers from the next query of the fake DNS (a query cut off by
+// OnNetworkChanged is sent again to the new servers). The app
 // calls it on every change of the underlying network, before
 // OnNetworkChanged. It is a no-op returning nil when the engine is not
 // running.
@@ -245,6 +248,8 @@ func LookupGeo(ipsJSON string) (out string) {
 //	 "dialErrorsBy":{"refused":0,"timeout":0,"unreachable":4,"permission":0,"other":0},
 //	 "networkChanges":1,"goroutines":57,"goHeapBytes":7340032,
 //	 "flowsOpened":534,"uidUnknown":2,"eventsDropped":0,
+//	 "dnsQueries":310,"dnsFailures":1,"dnsRejected":2,"echPublicNames":12,
+//	 "udpFailedDropped":19,"udpNegEntries":1,
 //	 "geo":{"country":true,"asn":true}}
 //
 // dialErrors counts the failed upstream dials other than protection
@@ -259,7 +264,16 @@ func LookupGeo(ipsJSON string) (out string) {
 // which does not stop the world. flowsOpened counts the flows reported with
 // flow_open (failed dials included), uidUnknown those with UID -1 and
 // eventsDropped the events discarded because the queue was full (it must
-// stay 0). geo tells which GeoIP databases are loaded (LoadGeoDB).
+// stay 0). dnsQueries counts the queries received by the fake DNS,
+// dnsFailures those answered with a SERVFAIL built by the engine,
+// dnsRejected the TCP connections reset and UDP datagrams dropped towards
+// the fake DNS on ports other than 53 (and the TCP connections to port 53
+// beyond 64 at a time), echPublicNames the ECH public names
+// currently known. udpFailedDropped counts the UDP datagrams dropped
+// without a new dial because the last dial of their 5-tuple failed (one
+// dial_failed flow per 5-tuple, retried with a backoff from 1 s to 30 s),
+// udpNegEntries the 5-tuples currently waiting for such a retry.
+// geo tells which GeoIP databases are loaded (LoadGeoDB).
 //
 // All counters are zero when the engine is not running; geo still reflects
 // the loaded databases. Later API levels

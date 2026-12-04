@@ -86,7 +86,7 @@ Dal piano `docs/plans/M1.md` §3; diventano righe della tabella sotto quando ent
 | `androidx.sqlite:sqlite-bundled-jvm` (SQLite per i test JVM dei DAO; mai nell'APK) | 2.7.1 (dichiarato in P0b) | Apache-2.0 (SQLite pubblico dominio) | solo test | P0b |
 | KSP (`com.google.devtools.ksp`) | 2.3.14 | Apache-2.0 | solo build | P0b |
 | `androidx.paging:paging-common`, `paging-compose`, `paging-testing` (test); **non** `paging-runtime` (porta RecyclerView e LiveData, ADR-057) | 3.5.3 (dichiarati in P0b) | Apache-2.0 | runtime (feature, nell'APK da P9a) e test | P0b |
-| `golang.org/x/net/dns/dnsmessage` (modulo già nel grafo, ora linkato) | quella in `go.mod` | BSD-3 | runtime (`.so`) | P5a |
+| `golang.org/x/net/dns/dnsmessage` (linkato da P5a; il modulo prima non era nel `go.sum`) | v0.63.0 (tag del 2026-11-17, commit `e573c118f8a9`) | BSD-3 | runtime (`.so`) | P5a ✅ |
 | Public Suffix List (`public_suffix_list.dat`, commit fissato di `publicsuffix/list`) | commit fissato in P10a | MPL-2.0 (file separato, compatibile con GPL-3.0) | risorsa di `:core:model` | P10a |
 
 Nessun componente nuovo per il DoT (ADR-051): `crypto/tls` e `crypto/x509` sono della libreria standard di Go.
@@ -106,7 +106,7 @@ Ricavato da `engine/linked-packages.txt` (`make engine-deps-update`: `go list -d
 | golang.org/x/sys, x/exp, x/time | BSD-3 | runtime |
 | golang.org/x/mobile | BSD-3 | runtime (glue `bind`/`seq`, classi Java dell'aar) e build (gomobile) |
 | golang.org/x/tools, x/mod, x/sync | BSD-3 | solo build (gomobile) |
-| golang.org/x/net | BSD-3 | nel grafo dei moduli, non linkato |
+| golang.org/x/net | BSD-3 ("Copyright 2009 The Go Authors", `LICENSE` verificato) | runtime: solo `dns/dnsmessage` (due file, importa solo `errors` e `slices`); le dipendenze del suo `go.mod` (x/crypto, x/sys, x/term, x/text) non sono linkate |
 | go.uber.org/goleak v1.3.0 | MIT | solo test |
 | github.com/maxmind/mmdbwriter v1.2.0, go4.org/netipx (indiretta) | Apache-2.0 OR MIT (doppia licenza) / BSD-3 | solo test (fixture sintetiche, `internal/testutil/mmdbfix`) |
 | github.com/stretchr/testify v1.12.1, go.yaml.in/yaml/v3 v3.0.5 | MIT / MIT e Apache-2.0 | solo in `go.sum` (grafo dei moduli), né linkati né importati |

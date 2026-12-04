@@ -96,6 +96,7 @@ func (e *Event) AppendJSON(b []byte) []byte {
 		}
 		b = appendStringField(b, "domainSrc", src)
 		b = appendTLS(b, &e.Meta)
+		b = appendECHFront(b, &e.Meta)
 		b = appendGeo(b, e.Meta.Geo)
 	case KindUpdate:
 		b = appendCounters(b, e.Up, e.Down)
@@ -106,6 +107,7 @@ func (e *Event) AppendJSON(b []byte) []byte {
 			b = appendStringField(b, "domainSrc", e.Meta.DomainSrc)
 		}
 		b = appendTLS(b, &e.Meta)
+		b = appendECHFront(b, &e.Meta)
 		b = appendGeo(b, e.Meta.Geo)
 	case KindClose:
 		b = appendCounters(b, e.Up, e.Down)
@@ -133,6 +135,13 @@ func appendTLS(b []byte, m *Meta) []byte {
 	}
 	b = append(b, `,"ech":`...)
 	return strconv.AppendBool(b, m.ECH)
+}
+
+func appendECHFront(b []byte, m *Meta) []byte {
+	if m.ECHFront == "" {
+		return b
+	}
+	return appendStringField(b, "echFront", m.ECHFront)
 }
 
 func appendGeo(b []byte, g *Geo) []byte {

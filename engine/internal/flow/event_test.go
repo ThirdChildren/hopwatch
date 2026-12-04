@@ -38,6 +38,12 @@ func TestEventJSON(t *testing.T) {
 			`{"t":"flow_update","id":1842,"ts":1764150006200,"up":5120,"down":20480}`},
 		{"update ech without alpn", Event{Kind: KindUpdate, ID: 7, Ts: 1, Meta: Meta{ECH: true, HasTLS: true}},
 			`{"t":"flow_update","id":7,"ts":1,"up":0,"down":0,"ech":true}`},
+		{"update sni_outer", Event{Kind: KindUpdate, ID: 9, Ts: 2, Up: 600,
+			Meta: Meta{Domain: "grease.example", DomainSrc: DomainSNIOuter, ALPN: "h2", ECH: true, HasTLS: true}},
+			`{"t":"flow_update","id":9,"ts":2,"up":600,"down":0,"domain":"grease.example","domainSrc":"sni_outer","alpn":"h2","ech":true}`},
+		{"update ech front", Event{Kind: KindUpdate, ID: 10, Ts: 3, Up: 600,
+			Meta: Meta{ECH: true, HasTLS: true, ECHFront: "cover.example"}},
+			`{"t":"flow_update","id":10,"ts":3,"up":600,"down":0,"ech":true,"echFront":"cover.example"}`},
 		{"close fin", Event{Kind: KindClose, ID: 1842, Ts: 1764150030000, Up: 6144, Down: 40960, Reason: ReasonFIN},
 			`{"t":"flow_close","id":1842,"ts":1764150030000,"up":6144,"down":40960,"reason":"fin"}`},
 		{"close dial failed", Event{Kind: KindClose, ID: 1843, Ts: 1764150031001, Reason: ReasonDialFailed, Err: "unreachable"},
@@ -63,6 +69,11 @@ func TestMerge(t *testing.T) {
 	a.Merge(&Event{Kind: KindUpdate, ID: 1, Ts: 30, Up: 9, Down: 3, Meta: Meta{ECH: true, HasTLS: true}})
 	if !a.Meta.ECH || a.Meta.ALPN != "" || a.Meta.Domain != "a.example" {
 		t.Errorf("newer TLS metadata did not win: %+v", a.Meta)
+	}
+	a.Merge(&Event{Kind: KindUpdate, ID: 1, Ts: 40, Up: 9, Down: 3, Meta: Meta{ECHFront: "cover.example"}})
+	a.Merge(&Event{Kind: KindUpdate, ID: 1, Ts: 50, Up: 9, Down: 4})
+	if a.Meta.ECHFront != "cover.example" || !a.Meta.ECH || a.Down != 4 {
+		t.Errorf("echFront lost in a merge: %+v", a)
 	}
 }
 

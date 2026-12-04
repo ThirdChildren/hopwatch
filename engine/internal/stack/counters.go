@@ -9,6 +9,8 @@ import (
 	"os"
 	"sync/atomic"
 	"syscall"
+
+	"github.com/ThirdChildren/hopwatch/engine/internal/upstream"
 )
 
 // Counters are the forwarding counters exported by engine.Stats. All fields
@@ -42,6 +44,15 @@ type Counters struct {
 	// NonUnicastDropped counts inbound packets to multicast, broadcast or
 	// unspecified destinations.
 	NonUnicastDropped atomic.Int64
+	// UDPFailedDropped counts the datagrams dropped without a dial
+	// because the last dial of their 5-tuple failed and its retry time has
+	// not come yet (udpneg.go).
+	UDPFailedDropped atomic.Int64
+	// DNSRejected counts the TCP connections reset and the UDP datagrams
+	// dropped because they were sent to the fake DNS on a port other than
+	// 53 (853 included, ADR-039), and the TCP connections to port 53 reset
+	// beyond MaxDNSTCPSessions.
+	DNSRejected atomic.Int64
 	// NetworkChanges counts the upstream resets done for a change of the
 	// underlying network (Stack.ResetUpstream while running).
 	NetworkChanges atomic.Int64
@@ -106,6 +117,18 @@ func classifyDialError(err error) DialErrorClass {
 	default:
 		return DialOther
 	}
+}
+
+// CountDialError counts a failed upstream dial towards dst: protection
+// failures in ProtectErrors, everything else in DialErrors by family and
+// class. The forwarders call it for the flows; the fake DNS relay for its
+// own sockets.
+func (c *Counters) CountDialError(dst netip.AddrPort, err error) {
+	if errors.Is(err, upstream.ErrProtect) {
+		c.ProtectErrors.Add(1)
+		return
+	}
+	c.addDialError(dst, err)
 }
 
 // addDialError counts a failed dial (other than a protection failure)

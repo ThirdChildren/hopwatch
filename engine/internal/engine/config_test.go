@@ -5,6 +5,7 @@ package engine
 import (
 	"errors"
 	"log/slog"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -162,6 +163,43 @@ func TestParseConfigDNSServers(t *testing.T) {
 	}
 }
 
+// TestDNSServersNotTheRelay: with fakeDns set, dnsServers may not point at
+// the fake DNS, its TUN /30 or a loopback address (the relay would loop or
+// reach a resolver outside the VPN); errors do not echo the value. Without
+// fakeDns they are not used and only the general rules apply.
+func TestDNSServersNotTheRelay(t *testing.T) {
+	for _, bad := range []string{
+		"10.111.222.2", "10.111.222.0", "10.111.222.1", "10.111.222.3", "::ffff:10.111.222.1",
+		"127.0.0.1", "127.0.0.53", "::1", "::ffff:127.0.0.1",
+	} {
+		in := `{"fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1", "` + bad + `"]}`
+		_, err := ParseConfig(in)
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("%s: err = %v, want ErrInvalidConfig", bad, err)
+			continue
+		}
+		if strings.Contains(err.Error(), bad) {
+			t.Errorf("%s: the error echoes the value: %v", bad, err)
+		}
+		// UpdateConfig goes through the same validation.
+		base, perr := ParseConfig(`{"fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1"]}`)
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		if next, uerr := base.ApplyUpdate(`{"dnsServers": ["` + bad + `"]}`); !errors.Is(uerr, ErrInvalidConfig) || !next.Equal(base) {
+			t.Errorf("%s: UpdateConfig = %v", bad, uerr)
+		}
+	}
+	for _, ok := range []string{"10.111.222.4", "10.111.221.255", "192.168.1.1", "fe80::1%wlan0"} {
+		if _, err := ParseConfig(`{"fakeDns": "10.111.222.2", "dnsServers": ["` + ok + `"]}`); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	if _, err := ParseConfig(`{"dnsServers": ["127.0.0.1"]}`); err != nil {
+		t.Errorf("loopback without fakeDns: %v", err)
+	}
+}
+
 func TestApplyUpdate(t *testing.T) {
 	base := DefaultConfig()
 	base.FakeDNS = "10.111.222.2"
@@ -307,6 +345,7 @@ func FuzzParseConfig(f *testing.F) {
 	f.Add(`{"mtu": 1500, "logLevel": "warn", "batchIntervalMs": 500}`)
 	f.Add(`{"fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1", "fe80::1%wlan0"], "flowUpdateIntervalMs": 5000}`)
 	f.Add(`{}`)
+	f.Add(`{"fakeDns": "10.111.222.2", "dnsServers": ["10.111.222.3", "::1"]}`)
 	f.Add(`[`)
 	f.Fuzz(func(t *testing.T, in string) {
 		cfg, err := ParseConfig(in)
@@ -319,6 +358,7 @@ func FuzzParseConfig(f *testing.F) {
 		if verr := cfg.Validate(); verr != nil {
 			t.Fatalf("ParseConfig returned an invalid config: %v", verr)
 		}
+		checkRelayable(t, cfg)
 		// UpdateConfig with the same input never yields an invalid config.
 		next, uerr := cfg.ApplyUpdate(in)
 		if uerr != nil && !errors.Is(uerr, ErrInvalidConfig) {
@@ -327,5 +367,23 @@ func FuzzParseConfig(f *testing.F) {
 		if verr := next.Validate(); verr != nil {
 			t.Fatalf("ApplyUpdate returned an invalid config: %v", verr)
 		}
+		checkRelayable(t, next)
 	})
+}
+
+// checkRelayable: with fakeDns, no accepted DNS server is loopback,
+// unspecified or in the /30 of fakeDns.
+func checkRelayable(t *testing.T, cfg Config) {
+	t.Helper()
+	if cfg.FakeDNS == "" {
+		return
+	}
+	fake := netip.MustParseAddr(cfg.FakeDNS)
+	tun := netip.PrefixFrom(fake, 30).Masked()
+	for _, a := range cfg.dnsServerAddrs() {
+		u := a.Unmap().WithZone("")
+		if u.IsLoopback() || u.IsUnspecified() || tun.Contains(u) {
+			t.Fatalf("accepted DNS server %v with fakeDns %v", a, fake)
+		}
+	}
 }

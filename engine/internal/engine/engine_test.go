@@ -138,8 +138,21 @@ func newHarnessSink(t *testing.T, cfg Config, ctrl *fakeController, es EventSink
 // one, so that the tests do not depend on the process registry).
 func newHarnessGeo(t *testing.T, cfg Config, ctrl *fakeController, es EventSink, reg *geo.Registry) *harness {
 	t.Helper()
-	if reg == nil {
-		reg = geo.NewRegistry(nil)
+	return newHarnessOpts(t, cfg, ctrl, es, options{geo: reg})
+}
+
+// newHarnessOpts is newHarnessGeo with test options: a nil opts.geo is an
+// empty registry, a nil opts.dialer redirects every dial to loopback on the
+// same port.
+func newHarnessOpts(t *testing.T, cfg Config, ctrl *fakeController, es EventSink, opts options) *harness {
+	t.Helper()
+	if opts.geo == nil {
+		opts.geo = geo.NewRegistry(nil)
+	}
+	if opts.dialer == nil {
+		opts.dialer = func(p upstream.ProtectFunc) upstream.Dialer {
+			return netpair.RedirectDialer{Inner: upstream.NewDirect(p), Map: netpair.ToLoopbackPort}
+		}
 	}
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -150,13 +163,8 @@ func newHarnessGeo(t *testing.T, cfg Config, ctrl *fakeController, es EventSink,
 	if es == nil {
 		es = h.sink
 	}
-	eng, err := start(cfg, fds[0], ctrl, es, options{
-		logger: logger,
-		geo:    reg,
-		dialer: func(p upstream.ProtectFunc) upstream.Dialer {
-			return netpair.RedirectDialer{Inner: upstream.NewDirect(p), Map: netpair.ToLoopbackPort}
-		},
-	})
+	opts.logger = logger
+	eng, err := start(cfg, fds[0], ctrl, es, opts)
 	if err != nil {
 		_ = unix.Close(fds[1])
 		t.Fatalf("start: %v", err)
@@ -466,18 +474,33 @@ var (
 func TestWarnLogsHaveNoAddresses(t *testing.T) {
 	ts, _ := echoServers(t)
 	ctrl := &fakeController{}
-	h := newHarness(t, DefaultConfig(), ctrl)
+	cfg := DefaultConfig()
+	// Fake DNS relaying to a closed loopback port: SERVFAIL, then a
+	// protection failure.
+	cfg.FakeDNS = "10.111.222.2"
+	cfg.DNSServers = []string{"192.0.2.53"}
+	dead := closedPort(t)
+	h := newHarnessOpts(t, cfg, ctrl, nil, options{dialer: func(p upstream.ProtectFunc) upstream.Dialer {
+		return netpair.RedirectDialer{Inner: upstream.NewDirect(p), Map: func(dst netip.AddrPort) netip.AddrPort {
+			if dst.Port() == 53 {
+				dst = netip.AddrPortFrom(dst.Addr(), dead)
+			}
+			return netpair.ToLoopbackPort(dst)
+		}}
+	}})
 	c, err := h.dial(ts.Port())
 	if err != nil {
 		t.Fatal(err)
 	}
 	roundTrip(t, c, "x")
 	_ = c.Close()
+	h.dnsQuery(t, 1)
 	_, _ = h.dial(closedPort(t)) // dial error
 	ctrl.mu.Lock()
 	ctrl.deny = true
 	ctrl.mu.Unlock()
 	_, _ = h.dial(ts.Port()) // protect error
+	h.dnsQuery(t, 2)
 	h.eng.NetworkChanged()
 	if err := h.eng.Stop(); err != nil {
 		t.Fatal(err)

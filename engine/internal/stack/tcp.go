@@ -54,6 +54,12 @@ func (st *Stack) handleTCP(r *tcp.ForwarderRequest) {
 		return
 	}
 	defer st.wg.Done()
+	id := r.ID()
+	if dst := destination(id); st.isFakeDNS(dst.Addr()) {
+		defer st.recoverFlow("dns", nil)
+		st.handleFakeDNSTCP(r, dst)
+		return
+	}
 	completed := false
 	defer func() {
 		if !completed {
@@ -62,7 +68,6 @@ func (st *Stack) handleTCP(r *tcp.ForwarderRequest) {
 	}()
 	defer st.recoverFlow("tcp", nil)
 
-	id := r.ID()
 	open := flow.Open{Proto: flow.ProtoTCP, Src: source(id), Dst: destination(id), Start: st.cfg.Flows.Now()}
 	uid := st.lookupUID(open)
 	ctx, cancel := context.WithTimeout(gen, st.cfg.TCPDialTimeout)
@@ -175,23 +180,31 @@ func (f *tcpFlow) observe(sn *sniff.Sniffer, p []byte) (more bool) {
 	if !sn.Feed(p) {
 		return true
 	}
-	nameFlow(f.rec, sn.Result())
+	nameFlow(f.rec, sn.Result(), f.st.isECHFront)
 	return false
 }
 
 // nameFlow reports a sniffer outcome on the flow record (ADR-042): ALPN
-// and ECH for a ClientHello, the name with priority sni > http > dns. With
-// ECH the outer server_name only names a flow that has no name yet: the
-// name from the DNS cache wins, and the outer name may be a public name or,
-// with GREASE ECH, the real one (ADR-066).
-func nameFlow(rec *flow.Record, res sniff.Result) {
+// and ECH for a ClientHello, the name with priority sni > http > dns >
+// sni_outer. With ECH the outer server_name is not the name of the
+// destination for sure (ADR-066, update of 2026-12-03): if isECHFront knows
+// it as an ECH public name it is reported as echFront (usually not the
+// destination) and the domain is left alone; otherwise it names the flow as sni_outer (uncertain: with
+// GREASE ECH it is the real name), only if the flow has no other name.
+func nameFlow(rec *flow.Record, res sniff.Result, isECHFront func(string) bool) {
 	switch res.Proto {
 	case sniff.TLS:
 		rec.SetTLS(res.ALPN, res.ECH)
-		if res.Host == "" || (res.ECH && rec.Meta().Domain != "") {
-			return
+		switch {
+		case res.Host == "":
+		case !res.ECH:
+			rec.SetDomain(res.Host, flow.DomainSNI)
+		case isECHFront != nil && isECHFront(res.Host):
+			rec.SetECHFront(res.Host)
+		default:
+			// The lowest priority: any name already set wins.
+			rec.SetDomain(res.Host, flow.DomainSNIOuter)
 		}
-		rec.SetDomain(res.Host, flow.DomainSNI)
 	case sniff.HTTP:
 		if res.Host != "" {
 			rec.SetDomain(res.Host, flow.DomainHTTP)

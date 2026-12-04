@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/netip"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 
+	"github.com/ThirdChildren/hopwatch/engine/internal/dns"
 	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 	"github.com/ThirdChildren/hopwatch/engine/internal/upstream"
 )
@@ -32,6 +34,7 @@ const (
 	DefaultDNSIdleTimeout     = 10 * time.Second
 	DefaultMaxUDPAssociations = 4096
 	DefaultMaxInFlightTCP     = 512
+	DefaultMaxDNSTCPSessions  = 64
 	DefaultUIDTimeout         = 2 * time.Second
 )
 
@@ -69,10 +72,23 @@ type Config struct {
 	// called once per flow, never on the packet path (ADR-041): for TCP in
 	// parallel with the upstream dial, for UDP before it. Nil: UID -1.
 	OwnerUID func(proto int, src, dst netip.AddrPort) int32
+	// FakeDNS is the fake DNS address announced to the apps (ADR-039).
+	// The zero value turns interception off: DNS is then forwarded like
+	// any other traffic.
+	FakeDNS netip.Addr
+	// DNS answers the queries to FakeDNS on port 53 and knows the ECH
+	// public names (ADR-066). Required with FakeDNS.
+	DNS *dns.Relay
 	// UIDTimeout bounds the wait for OwnerUID once the TCP dial is done;
 	// after it the flow goes on with UID -1 (ADR-064). Default
 	// DefaultUIDTimeout.
 	UIDTimeout time.Duration
+
+	// monoNow replaces the monotonic clock of the negative entries of
+	// the failed UDP dials (tests).
+	monoNow func() time.Duration
+	// maxUDPNegative bounds those entries (DefaultMaxUDPNegative; tests).
+	maxUDPNegative int
 
 	TCPDialTimeout     time.Duration
 	TCPIdleTimeout     time.Duration
@@ -80,6 +96,9 @@ type Config struct {
 	DNSIdleTimeout     time.Duration
 	MaxUDPAssociations int
 	MaxInFlightTCP     int
+	// MaxDNSTCPSessions bounds the TCP connections to the fake DNS open at
+	// the same time (DefaultMaxDNSTCPSessions); beyond it a SYN gets a RST.
+	MaxDNSTCPSessions int
 	// SweepInterval is the period of the TCP idle sweeper while there are
 	// connections. Default: TCPIdleTimeout / 12.
 	SweepInterval time.Duration
@@ -102,6 +121,9 @@ func (c *Config) setDefaults() {
 	}
 	if c.MaxInFlightTCP <= 0 {
 		c.MaxInFlightTCP = DefaultMaxInFlightTCP
+	}
+	if c.MaxDNSTCPSessions <= 0 {
+		c.MaxDNSTCPSessions = DefaultMaxDNSTCPSessions
 	}
 	if c.Logger == nil {
 		c.Logger = slog.New(slog.DiscardHandler)
@@ -126,8 +148,19 @@ type Stack struct {
 	// upstream dial.
 	gen       context.Context
 	genCancel context.CancelCauseFunc
-	tcpFlows  map[*tcpFlow]struct{}
-	udpAssocs map[*udpAssoc]struct{}
+	// life is cancelled on Close only (fake DNS sessions).
+	life       context.Context
+	lifeCancel context.CancelFunc
+	tcpFlows   map[*tcpFlow]struct{}
+	udpAssocs  map[*udpAssoc]struct{}
+	// dnsConns are the app sides of the fake DNS sessions (dns.go), with
+	// true for TCP; dnsUDP and dnsTCP count them by transport (the UDP
+	// ones count against MaxUDPAssociations, the TCP ones against
+	// MaxDNSTCPSessions).
+	dnsConns       map[io.Closer]bool
+	dnsUDP, dnsTCP int
+	// udpNeg holds the 5-tuples whose UDP dial failed (udpneg.go).
+	udpNeg *udpNegTable
 
 	sweepKick chan struct{}
 	sweepStop chan struct{}
@@ -139,6 +172,9 @@ type Stack struct {
 func New(cfg Config) (*Stack, error) {
 	if cfg.Link == nil || cfg.Dialer == nil || cfg.Counters == nil {
 		return nil, errors.New("stack: Link, Dialer and Counters are required")
+	}
+	if cfg.FakeDNS.IsValid() && cfg.DNS == nil {
+		return nil, errors.New("stack: FakeDNS requires DNS")
 	}
 	cfg.setDefaults()
 
@@ -154,12 +190,16 @@ func New(cfg Config) (*Stack, error) {
 		epoch:     time.Now(),
 		tcpFlows:  make(map[*tcpFlow]struct{}),
 		udpAssocs: make(map[*udpAssoc]struct{}),
+		dnsConns:  make(map[io.Closer]bool),
+		udpNeg:    newUDPNegTable(cfg.maxUDPNegative),
 		sweepKick: make(chan struct{}, 1),
 		sweepStop: make(chan struct{}),
 	}
 	st.gen, st.genCancel = context.WithCancelCause(context.Background())
+	st.life, st.lifeCancel = context.WithCancel(context.Background())
 
 	if err := st.configure(); err != nil {
+		st.lifeCancel()
 		st.genCancel(errStop)
 		if st.link != nil {
 			st.link.detach()
@@ -250,11 +290,9 @@ func (st *Stack) recoverFlow(component string, cleanup func()) {
 // class.
 func (st *Stack) countDialError(dst netip.AddrPort, err error) {
 	if errors.Is(err, upstream.ErrProtect) {
-		st.cnt.ProtectErrors.Add(1)
 		st.log.Warn("upstream socket protection failed")
-		return
 	}
-	st.cnt.addDialError(dst, err)
+	st.cnt.CountDialError(dst, err)
 }
 
 // genReason is the close reason of a flow ended by the cancellation of its
@@ -344,6 +382,8 @@ func (st *Stack) ResetUpstream() {
 	}
 	st.genCancel(errNetworkChange)
 	st.gen, st.genCancel = context.WithCancelCause(context.Background())
+	// A new network (or a permission just granted) is tried at once.
+	st.udpNeg.clear()
 	flows, assocs := st.snapshotLocked()
 	st.mu.Unlock()
 	st.cnt.NetworkChanges.Add(1)
@@ -375,8 +415,15 @@ func (st *Stack) Close(ctx context.Context) error {
 	st.closeOnce.Do(func() {
 		st.mu.Lock()
 		st.closing = true
+		// life first: a fake DNS query that sees its generation cancelled
+		// by the stop must also see the stop (dns.Relay.exchange).
+		st.lifeCancel()
 		st.genCancel(errStop)
 		flows, assocs := st.snapshotLocked()
+		dnsConns := make([]io.Closer, 0, len(st.dnsConns))
+		for c := range st.dnsConns {
+			dnsConns = append(dnsConns, c)
+		}
 		st.mu.Unlock()
 		close(st.sweepStop)
 		// Stop the inbound dispatcher first, while no gVisor lock is held.
@@ -392,6 +439,9 @@ func (st *Stack) Close(ctx context.Context) error {
 		}
 		for _, a := range assocs {
 			a.close(flow.ReasonStop)
+		}
+		for _, c := range dnsConns {
+			_ = c.Close()
 		}
 		st.s.Destroy()
 	})

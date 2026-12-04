@@ -33,13 +33,17 @@ const (
 	ReasonDialFailed    Reason = "dial_failed"    // upstream dial failed (with an err class)
 )
 
-// Domain sources, in increasing order of priority (ADR-042: sni > http >
-// dns). "quic" arrives in M2.
+// Domain sources, in increasing order of priority (ADR-042, ADR-066: sni >
+// http > dns > sni_outer). "quic" arrives in M2.
 const (
 	DomainNone = "none"
-	DomainDNS  = "dns"
-	DomainHTTP = "http"
-	DomainSNI  = "sni"
+	// DomainSNIOuter is the outer server_name of a ClientHello with ECH
+	// that is not a known ECH public name: an uncertain name (with GREASE
+	// ECH it is usually the real one), replaced by any other source.
+	DomainSNIOuter = "sni_outer"
+	DomainDNS      = "dns"
+	DomainHTTP     = "http"
+	DomainSNI      = "sni"
 )
 
 // domainRank orders the domain sources; a name from a lower-ranked source
@@ -47,10 +51,12 @@ const (
 func domainRank(src string) int {
 	switch src {
 	case DomainSNI:
-		return 3
+		return 4
 	case DomainHTTP:
-		return 2
+		return 3
 	case DomainDNS:
+		return 2
+	case DomainSNIOuter:
 		return 1
 	default:
 		return 0
@@ -78,6 +84,12 @@ type Meta struct {
 	ALPN   string
 	ECH    bool
 	HasTLS bool
+	// ECHFront is the outer server_name of a ClientHello with ECH when it
+	// is a known ECH public name (ADR-066, update of 2026-12-03): the name
+	// of the client-facing server, usually not the destination (the
+	// public_name is chosen by the owner of the domain, and a plain-text
+	// DNS answer can be spoofed). Empty if unset.
+	ECHFront string
 	// Geo is set at open (P6).
 	Geo *Geo
 }
@@ -89,6 +101,9 @@ func (m *Meta) mergeInto(dst *Meta) {
 	}
 	if m.HasTLS {
 		dst.ALPN, dst.ECH, dst.HasTLS = m.ALPN, m.ECH, true
+	}
+	if m.ECHFront != "" {
+		dst.ECHFront = m.ECHFront
 	}
 	if m.Geo != nil {
 		dst.Geo = m.Geo
@@ -160,7 +175,7 @@ func (r *Record) markDirty() {
 }
 
 // SetDomain names the destination. A name from a source of lower priority
-// than the current one is ignored (sni > http > dns). It returns true if
+// than the current one is ignored (sni > http > dns > sni_outer). It returns true if
 // the name changed; the change is reported by the next flow_update.
 func (r *Record) SetDomain(domain, src string) bool {
 	if r == nil || domain == "" || domainRank(src) == 0 {
@@ -191,6 +206,25 @@ func (r *Record) SetTLS(alpn string, ech bool) {
 	if changed {
 		r.meta.ALPN, r.meta.ECH, r.meta.HasTLS = alpn, ech, true
 		r.metaDelta.ALPN, r.metaDelta.ECH, r.metaDelta.HasTLS = alpn, ech, true
+	}
+	r.mu.Unlock()
+	if changed {
+		r.forceDirty()
+	}
+}
+
+// SetECHFront records the ECH public name the flow went through
+// (Meta.ECHFront); reported by the next flow_update. It does not touch the
+// domain.
+func (r *Record) SetECHFront(name string) {
+	if r == nil || name == "" {
+		return
+	}
+	r.mu.Lock()
+	changed := !r.closed && r.meta.ECHFront != name
+	if changed {
+		r.meta.ECHFront = name
+		r.metaDelta.ECHFront = name
 	}
 	r.mu.Unlock()
 	if changed {

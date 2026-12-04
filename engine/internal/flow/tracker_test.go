@@ -343,6 +343,52 @@ func TestDomainPriorityAndTLS(t *testing.T) {
 	}
 }
 
+// TestSNIOuterAndECHFront: sni_outer names only a flow without a name and
+// gives way to every other source (ADR-066, update of 2026-12-03); the ECH
+// front is reported in an update without touching the domain.
+func TestSNIOuterAndECHFront(t *testing.T) {
+	tr, rec := newTestTracker(t, 10*time.Millisecond)
+	named := tr.Open(Open{Proto: ProtoTCP, Src: appSrc, Dst: dst, UID: 1,
+		Meta: Meta{Domain: "example.org", DomainSrc: DomainDNS}})
+	if named.SetDomain("outer.example", DomainSNIOuter) {
+		t.Error("sni_outer replaced a dns name")
+	}
+	bare := tr.Open(Open{Proto: ProtoTCP, Src: appSrc, Dst: dst, UID: 1})
+	if !bare.SetDomain("outer.example", DomainSNIOuter) {
+		t.Error("sni_outer did not name a flow without a name")
+	}
+	if !bare.SetDomain("real.example", DomainDNS) {
+		t.Error("a dns name did not replace sni_outer")
+	}
+	if bare.SetDomain("outer.example", DomainSNIOuter) {
+		t.Error("sni_outer replaced the dns name that came later")
+	}
+	front := tr.Open(Open{Proto: ProtoTCP, Src: appSrc, Dst: dst, UID: 1})
+	front.SetTLS("h2", true)
+	front.SetECHFront("cover.example")
+	front.SetECHFront("cover.example") // no change, no second report
+	var got Meta
+	waitFor(t, "ech front update", func() bool {
+		for _, u := range rec.ofKind(KindUpdate) {
+			if u.ID == front.ID {
+				got = u.Meta
+				return true
+			}
+		}
+		return false
+	})
+	if got.ECHFront != "cover.example" || got.DomainSrc != "" || !got.ECH {
+		t.Errorf("ech front update = %+v", got)
+	}
+	if m := front.Meta(); m.Domain != "" || m.ECHFront != "cover.example" {
+		t.Errorf("Meta() = %+v", m)
+	}
+	js := string((&Event{Kind: KindOpen, ID: 1, Meta: front.Meta()}).AppendJSON(nil))
+	if !strings.Contains(js, `"domainSrc":"none"`) || !strings.Contains(js, `"echFront":"cover.example"`) {
+		t.Errorf("flow_open JSON = %s", js)
+	}
+}
+
 // TestNoUpdateAfterClose hammers a set of flows from several goroutines
 // while they close: for every flow, flow_close is the last event and holds
 // the final counters (run with -race).

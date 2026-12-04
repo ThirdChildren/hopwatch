@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 
+	"github.com/ThirdChildren/hopwatch/engine/internal/dns"
 	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 	"github.com/ThirdChildren/hopwatch/engine/internal/geo"
 	"github.com/ThirdChildren/hopwatch/engine/internal/stack"
@@ -58,6 +59,10 @@ type Engine struct {
 	events *batcher
 	flows  *flow.Tracker
 	geo    *geo.Registry
+	// dns and dnsFwd serve the fake DNS (ADR-039); nil when fakeDns is
+	// off.
+	dns    *dns.Relay
+	dnsFwd *dns.NetworkForwarder
 
 	protectReported atomic.Bool
 	stopping        atomic.Bool
@@ -74,6 +79,8 @@ type options struct {
 	logger *slog.Logger
 	// geo replaces the process registry of the GeoIP databases.
 	geo *geo.Registry
+	// dnsTimeout replaces dns.DefaultServerTimeout.
+	dnsTimeout time.Duration
 }
 
 // Start takes ownership of tunFd (closing it on every error path), sets up
@@ -135,6 +142,25 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 		dialer = upstream.NewDirect(protect)
 	}
 
+	var fakeDNS netip.Addr
+	if cfg.FakeDNS != "" {
+		fakeDNS, _ = ParseFakeDNS(cfg.FakeDNS) // validated above
+		e.dnsFwd = dns.NewNetworkForwarder(dialer, opts.dnsTimeout, e.cnt.CountDialError)
+		e.dnsFwd.SetServers(cfg.dnsServerAddrs())
+		e.dns, err = dns.NewRelay(dns.Config{
+			Forwarder: e.dnsFwd,
+			ECHNames:  dns.NewECHNames(0, nil),
+			Logger:    log,
+			OnPanic:   e.onPanic,
+		})
+		if err != nil {
+			_ = dev.Close()
+			e.flows.Close(flow.ReasonStop)
+			e.events.close()
+			return nil, fmt.Errorf("engine: %w", err)
+		}
+	}
+
 	st, err := stack.New(stack.Config{
 		Link:         dev.LinkEndpoint(),
 		Dialer:       dialer,
@@ -143,6 +169,8 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 		OnPanic:      e.onPanic,
 		OnWriteError: e.onTunWriteError,
 		Flows:        e.flows,
+		FakeDNS:      fakeDNS,
+		DNS:          e.dns,
 		OwnerUID: func(proto int, src, dst netip.AddrPort) int32 {
 			return clampUID(c.OwnerUID(proto, src, dst))
 		},
@@ -154,7 +182,8 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 		return nil, fmt.Errorf("engine: %w", err)
 	}
 	e.st = st
-	log.Info("engine started", "mtu", cfg.MTU, "flowUpdateIntervalMs", cfg.FlowUpdateIntervalMs)
+	log.Info("engine started", "mtu", cfg.MTU, "flowUpdateIntervalMs", cfg.FlowUpdateIntervalMs,
+		"fakeDns", fakeDNS.IsValid(), "dnsServers", len(cfg.DNSServers))
 	return e, nil
 }
 
@@ -276,9 +305,9 @@ func (e *Engine) NetworkChanged() {
 }
 
 // UpdateConfig applies the keys of configJSON accepted while running
-// (dnsServers, flowUpdateIntervalMs; ApplyUpdate). An invalid value leaves
-// the configuration unchanged and returns an error. After a stop it is a
-// no-op returning nil.
+// (dnsServers, flowUpdateIntervalMs; ApplyUpdate). New dnsServers apply to
+// the next query of the fake DNS. An invalid value leaves the configuration
+// unchanged and returns an error. After a stop it is a no-op returning nil.
 func (e *Engine) UpdateConfig(configJSON string) error {
 	if e.stopping.Load() {
 		return nil
@@ -291,6 +320,9 @@ func (e *Engine) UpdateConfig(configJSON string) error {
 	}
 	e.cfg = next
 	e.flows.SetUpdateInterval(time.Duration(next.FlowUpdateIntervalMs) * time.Millisecond)
+	if e.dnsFwd != nil {
+		e.dnsFwd.SetServers(next.dnsServerAddrs())
+	}
 	e.log.Info("config updated", "dnsServers", len(next.DNSServers), "flowUpdateIntervalMs", next.FlowUpdateIntervalMs)
 	return nil
 }
@@ -329,6 +361,33 @@ func (e *Engine) Stats() Stats {
 		FlowsOpened:       e.flows.Opened(),
 		UIDUnknown:        e.flows.UIDUnknown(),
 		EventsDropped:     e.events.droppedTotal(),
+		DNSQueries:        e.dnsQueries(),
+		DNSFailures:       e.dnsFailures(),
+		DNSRejected:       c.DNSRejected.Load(),
+		ECHPublicNames:    e.echNames(),
+		UDPFailedDropped:  c.UDPFailedDropped.Load(),
+		UDPNegEntries:     int64(e.st.UDPNegEntries()),
 		Geo:               geoLoaded(e.geo),
 	}
+}
+
+func (e *Engine) dnsQueries() int64 {
+	if e.dns == nil {
+		return 0
+	}
+	return e.dns.Queries()
+}
+
+func (e *Engine) dnsFailures() int64 {
+	if e.dns == nil {
+		return 0
+	}
+	return e.dns.Failures()
+}
+
+func (e *Engine) echNames() int64 {
+	if e.dns == nil {
+		return 0
+	}
+	return int64(e.dns.ECHNamesLen())
 }

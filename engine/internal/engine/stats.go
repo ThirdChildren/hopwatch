@@ -41,6 +41,25 @@ type Stats struct {
 	UIDUnknown    int64 `json:"uidUnknown"`
 	EventsDropped int64 `json:"eventsDropped"`
 
+	// Added in M1-P5a (api.2). DNSQueries counts the queries received by
+	// the fake DNS; DNSFailures those answered with a SERVFAIL built by the
+	// engine (no server answered, or too many queries in flight);
+	// DNSRejected the TCP connections reset and the UDP datagrams dropped
+	// towards the fake DNS on ports other than 53 (853 included), and the
+	// TCP connections to port 53 beyond 64 at a time;
+	// ECHPublicNames the ECH public names known (ADR-066).
+	DNSQueries     int64 `json:"dnsQueries"`
+	DNSFailures    int64 `json:"dnsFailures"`
+	DNSRejected    int64 `json:"dnsRejected"`
+	ECHPublicNames int64 `json:"echPublicNames"`
+	// UDPFailedDropped counts the datagrams dropped without a new dial
+	// because the last dial of their 5-tuple failed and its retry time has
+	// not come yet (one failed flow per 5-tuple, ADR-071).
+	UDPFailedDropped int64 `json:"udpFailedDropped"`
+	// UDPNegEntries is the number of UDP 5-tuples whose last dial failed
+	// and that are waiting for their retry time (at most 1024).
+	UDPNegEntries int64 `json:"udpNegEntries"`
+
 	// Added in M1-P6 (api.2): which GeoIP databases are loaded in the
 	// process registry, also while the engine is stopped.
 	Geo GeoLoaded `json:"geo"`

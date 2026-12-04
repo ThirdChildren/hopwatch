@@ -29,6 +29,9 @@ type udpAssoc struct {
 	start   time.Time
 	app     *gonet.UDPConn
 	timeout time.Duration
+	// retry is the negative entry being retried (udpneg.go), nil for a
+	// first attempt.
+	retry *udpNeg
 
 	lastActive atomic.Int64
 
@@ -61,7 +64,16 @@ func (st *Stack) handleUDP(r *udp.ForwarderRequest) (handled bool) {
 	if st.closing {
 		return
 	}
-	if len(st.udpAssocs) >= st.cfg.MaxUDPAssociations {
+	if st.isFakeDNS(dst.Addr()) {
+		st.handleFakeDNSUDP(r, dst)
+		return
+	}
+	src := source(id)
+	retry, drop := st.udpNegCheck(udpKey{src, dst})
+	if drop {
+		return // the last dial of this 5-tuple failed: wait for the retry time
+	}
+	if len(st.udpAssocs)+st.dnsUDP >= st.cfg.MaxUDPAssociations {
 		st.cnt.UDPDropped.Add(1)
 		return
 	}
@@ -71,9 +83,12 @@ func (st *Stack) handleUDP(r *udp.ForwarderRequest) (handled bool) {
 		st.log.Debug("udp endpoint failed", "dst", dst, "err", err)
 		return
 	}
+	if retry != nil {
+		retry.retrying = true
+	}
 	a := &udpAssoc{
-		st: st, src: source(id), dst: dst, start: st.cfg.Flows.Now(),
-		app: gonet.NewUDPConn(&wq, ep), timeout: timeout,
+		st: st, src: src, dst: dst, start: st.cfg.Flows.Now(),
+		app: gonet.NewUDPConn(&wq, ep), timeout: timeout, retry: retry,
 	}
 	a.lastActive.Store(st.now())
 	st.udpAssocs[a] = struct{}{}
@@ -91,12 +106,23 @@ func (a *udpAssoc) run(gen context.Context) {
 		delete(st.udpAssocs, a)
 		st.mu.Unlock()
 	}()
-	defer st.recoverFlow("udp", func() { a.close(flow.ReasonError) })
+	defer st.recoverFlow("udp", func() {
+		a.close(flow.ReasonError)
+		if a.retry != nil {
+			// Never leave the entry marked as being retried: its
+			// datagrams would be dropped until a network change.
+			st.udpNegDone(a.retry)
+		}
+	})
 
 	open := flow.Open{Proto: flow.ProtoUDP, Src: a.src, Dst: a.dst, Start: a.start}
-	// Before the dial (ADR-041): the app socket of a short exchange (a DNS
-	// query) may be gone by the time the dial returns.
-	open.UID = st.ownerUID(open)
+	if a.retry == nil {
+		// Before the dial (ADR-041): the app socket of a short exchange
+		// (a DNS query) may be gone by the time the dial returns. A retry
+		// after a failed dial asks only if the dial succeeds (below): a
+		// failed retry emits nothing and needs no UID.
+		open.UID = st.ownerUID(open)
+	}
 	ctx, cancel := context.WithTimeout(gen, st.cfg.TCPDialTimeout)
 	up, err := st.cfg.Dialer.DialUDP(ctx, a.dst)
 	cancel()
@@ -105,6 +131,13 @@ func (a *udpAssoc) run(gen context.Context) {
 		st.log.Debug("udp dial failed", "dst", a.dst, "err", err)
 		a.dialFailed(gen, open, err)
 		return
+	}
+	if a.retry != nil {
+		st.udpNegDone(a.retry)
+		// The app has just sent a datagram from this socket: one binder
+		// call per successful retry, so the UID is the current owner even
+		// if the first attempt got -1.
+		open.UID = st.ownerUID(open)
 	}
 	if !a.setUp(up, open) {
 		return
@@ -128,16 +161,30 @@ func (a *udpAssoc) run(gen context.Context) {
 
 // dialFailed reports the failed dial, unless the association was closed
 // meanwhile (stop or network change): then the flow is reported with that
-// reason.
+// reason. A real failure (not a cancellation) also records a negative
+// entry for the 5-tuple; a failed retry only updates it, without events
+// (one failed flow per 5-tuple, finding 13).
 func (a *udpAssoc) dialFailed(gen context.Context, o flow.Open, err error) {
+	st := a.st
 	a.mu.Lock()
 	closed, reason := a.closed, a.reason
 	a.mu.Unlock()
-	if closed {
-		a.st.cfg.Flows.Failed(o, reason, "")
-		return
+	cancelled := closed || gen.Err() != nil
+	switch {
+	case cancelled && a.retry != nil:
+		st.udpNegDone(a.retry)
+	case cancelled:
+		if closed {
+			st.cfg.Flows.Failed(o, reason, "")
+		} else {
+			st.reportDialFailure(gen, o, err)
+		}
+	default:
+		st.udpNegFailed(udpKey{a.src, a.dst}, a.retry)
+		if a.retry == nil {
+			st.reportDialFailure(gen, o, err)
+		}
 	}
-	a.st.reportDialFailure(gen, o, err)
 }
 
 // setUp stores the upstream socket and opens the flow record; it returns
