@@ -34,13 +34,11 @@ chmod +x "$tmp/bin/id"
 # Test-only allowlist: same format as check-paths.allow.
 cat >"$tmp/allow" <<'EOF'
 # fixture: a dex string table entry equal to the user name
-runner  app-debug.apk  classes10.dex  runner
-# an entry can never exempt a HOME match
-runner  app-debug.apk  classes3.dex  /home/runner/work
-# entries for release APKs and AARs are ignored by the checker
-runner  app-release-unsigned.apk  classes10.dex  runner
-runner  app-release-unsigned.apk  classes10.dex  /home/runner/work/hopwatch/hopwatch/engine
-runner  engine.aar  classes.jar  runner
+runner  runner
+# entries with a '/' are ignored: never a HOME match, never a path-like string
+runner  /home/runner/work
+runner  /home/runner/work/hopwatch/hopwatch/engine
+runner  see runner/cache
 EOF
 
 # mkzip OUT NAME=CONTENT...: zip archive whose entries hold the given text.
@@ -93,7 +91,7 @@ expect() {
 
 f="$tmp/f"
 mkdir -p "$f/clean" "$f/home" "$f/ident" "$f/manifest" "$f/word" "$f/homeexact" "$f/alice" "$f/rel" \
-  "$f/relpath" "$f/aarword" "$f/otherdex" "$f/u16home" "$f/u16rel" "$f/u16word" "$f/u16clean"
+  "$f/relpath" "$f/aarword" "$f/otherdex" "$f/paging" "$f/paginglong" "$f/u16home" "$f/u16rel" "$f/u16word" "$f/u16clean"
 
 mkzip "$f/inner-clean.jar" "a/B.class=hello world"
 mkzip "$f/clean/engine.aar" "classes.jar.txt=placeholder"
@@ -110,8 +108,10 @@ mkzip "$f/alice/app-debug.apk" "classes10.dex=alice"
 # Fake runner build path in a release APK and the bare word in an AAR.
 mkzip "$f/relpath/app-release-unsigned.apk" "classes10.dex=/home/runner/work/hopwatch/hopwatch/engine"
 mkzip "$f/aarword/engine.aar" "classes.jar=runner"
-# The identifier in a different dex than the reviewed one.
+# The identifier in any dex; the paging message, exact and with extra text.
 mkzip "$f/otherdex/app-debug.apk" "classes7.dex=runner"
+mkzip "$f/paging/app-release-unsigned.apk" "classes2.dex=Cancelled isolated runner"
+mkzip "$f/paginglong/app-release-unsigned.apk" "classes2.dex=Cancelled isolated runner now"
 # UTF-16LE strings, invisible to plain `strings -a`.
 mkzip16 "$f/u16home/app-debug.apk" "resources.arsc=/home/runner/work/hopwatch/hopwatch/engine"
 mkzip16 "$f/u16rel/app-release-unsigned.apk" "resources.arsc=/home/runner/work/hopwatch/hopwatch/engine"
@@ -130,7 +130,7 @@ expect "allowlisted exact identifier is ok"   0 runner "$tmp/allow" --strict "$f
 expect "allowlist is exact: Built-By fails"   1 runner "$tmp/allow" --strict "$f/manifest/app-debug.apk"
 expect "allowlist is exact: path-like fails"  1 runner "$tmp/allow" --strict "$f/word/app-debug.apk"
 expect "allowlist never exempts HOME"         1 runner "$tmp/allow" --strict "$f/homeexact/app-debug.apk"
-expect "allowlist is per artifact (release)"  1 runner "$tmp/allow" --strict "$f/rel/app-release-unsigned.apk"
+expect "allowlisted word in a release APK"    0 runner "$tmp/allow" --strict "$f/rel/app-release-unsigned.apk"
 expect "allowlist is per user"                1 alice  "$tmp/allow" --strict "$f/alice/app-debug.apk"
 expect "strict: missing artifact fails"       1 runner "$none" --strict "$f/clean/engine.aar" "$f/missing.apk"
 expect "default: missing artifact skipped"    0 runner "$none" "$f/clean/engine.aar" "$f/missing.apk"
@@ -138,15 +138,19 @@ expect "no artifacts at all fails"            1 runner "$none" "$f/missing.apk"
 # The committed allowlist must cover the known runner false positive (dex identifier).
 expect "committed allowlist: runner identifier" 0 runner "$real_allow" --strict "$f/ident/app-debug.apk"
 expect "committed allowlist: Built-By fails"    1 runner "$real_allow" --strict "$f/manifest/app-debug.apk"
-# ADR-025: the exception is for the debug APK only, at the exact entry.
+# ADR-025 (update of 2026-12-04): exact strings for the user, in any entry of
+# a debug or release APK; never HOME, never a '/', never an AAR.
 expect "committed allowlist: runner path in release fails" 1 runner "$real_allow" --strict "$f/relpath/app-release-unsigned.apk"
 expect "committed allowlist: runner path in release, no flag" 1 runner "$real_allow" "$f/relpath/app-release-unsigned.apk"
-expect "committed allowlist: runner word in release fails" 1 runner "$real_allow" --strict "$f/rel/app-release-unsigned.apk"
+expect "committed allowlist: runner word in release is ok" 0 runner "$real_allow" --strict "$f/rel/app-release-unsigned.apk"
 expect "committed allowlist: runner word in aar fails"     1 runner "$real_allow" --strict "$f/aarword/engine.aar"
-expect "committed allowlist: other dex fails"              1 runner "$real_allow" --strict "$f/otherdex/app-debug.apk"
-expect "release/aar entries in an allowlist are ignored"   1 runner "$tmp/allow" --strict "$f/rel/app-release-unsigned.apk"
-expect "release path entry in an allowlist is ignored"     1 runner "$tmp/allow" --strict "$f/relpath/app-release-unsigned.apk"
-expect "aar entry in an allowlist is ignored"              1 runner "$tmp/allow" --strict "$f/aarword/engine.aar"
+expect "committed allowlist: identifier in any dex"        0 runner "$real_allow" --strict "$f/otherdex/app-debug.apk"
+expect "committed allowlist: paging message in release"    0 runner "$real_allow" --strict "$f/paging/app-release-unsigned.apk"
+expect "committed allowlist: longer string fails"          1 runner "$real_allow" --strict "$f/paginglong/app-release-unsigned.apk"
+expect "committed allowlist: other user is not exempted"   1 alice  "$real_allow" --strict "$f/alice/app-debug.apk"
+expect "slash entry never exempts a path-like string"      1 runner "$tmp/allow" --strict "$f/word/app-debug.apk"
+expect "slash entry never exempts a release path"          1 runner "$tmp/allow" --strict "$f/relpath/app-release-unsigned.apk"
+expect "aar is never exempted"                             1 runner "$tmp/allow" --strict "$f/aarword/engine.aar"
 # 1d(b): UTF-16LE strings are scanned too.
 expect "UTF-16LE: HOME in a debug APK, strict, fails"     1 runner "$none" --strict "$f/u16home/app-debug.apk"
 expect "UTF-16LE: HOME in a debug APK is a warning"       0 runner "$none" "$f/u16home/app-debug.apk"

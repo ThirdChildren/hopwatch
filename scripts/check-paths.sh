@@ -20,8 +20,8 @@
 #             skipped.
 #
 # A match of $HOME is always a finding. A match of the user name (whole word)
-# is a finding unless check-paths.allow (or $CHECK_PATHS_ALLOW) lists that
-# exact string for that user, artifact and archive entry: see the file header.
+# in an APK is a finding unless check-paths.allow (or $CHECK_PATHS_ALLOW) lists
+# that exact string for that user: see the file header. AARs are never exempted.
 set -euo pipefail
 
 strict=0
@@ -43,27 +43,26 @@ if [[ -z "$home" || "$home" == "/" || -z "$user" ]]; then
 fi
 
 allow_file="${CHECK_PATHS_ALLOW:-$(dirname "${BASH_SOURCE[0]}")/check-paths.allow}"
-# Allowlist entries for the current user: "artifact-glob<TAB>entry-glob<TAB>string".
+# Allowlist strings for the current user ("USER  EXACT-STRING", the string is
+# the rest of the line). Strings with a '/' are ignored: a path-like string is
+# never exempted, whatever the file says.
 allow=()
 if [[ -f "$allow_file" ]]; then
-  while read -r a_user a_artifact a_entry a_string; do
+  while read -r a_user a_string; do
     [[ -z "${a_user:-}" || "$a_user" == \#* ]] && continue
-    [[ "$a_user" == "$user" && -n "${a_string:-}" ]] || continue
-    allow+=("$a_artifact"$'\t'"$a_entry"$'\t'"$a_string")
+    [[ "$a_user" == "$user" && -n "${a_string:-}" && "$a_string" != */* ]] || continue
+    allow+=("$a_string")
   done <"$allow_file"
 fi
 
-# allowed ARTIFACT ENTRY STRING: 0 if an allowlist entry exempts STRING.
-# Artifact name, entry path and string must all match exactly (no globs).
-# Release APKs and AARs can never be exempted (ADR-025), whatever the file says.
+# allowed ARTIFACT STRING: 0 if an allowlist entry exempts STRING, compared
+# exactly (no globs), in any archive entry of a debug or release APK (ADR-025,
+# update of 2026-12-04). AARs can never be exempted.
 allowed() {
-  case "$1" in *release* | *.aar) return 1 ;; esac
-  local e a_artifact a_entry a_string
-  for e in ${allow[@]+"${allow[@]}"}; do
-    IFS=$'\t' read -r a_artifact a_entry a_string <<<"$e"
-    if [[ "$1" == "$a_artifact" && "$2" == "$a_entry" && "$3" == "$a_string" ]]; then
-      return 0
-    fi
+  case "$1" in *.aar) return 1 ;; esac
+  local a
+  for a in ${allow[@]+"${allow[@]}"}; do
+    [[ "$2" == "$a" ]] && return 0
   done
   return 1
 }
@@ -121,7 +120,7 @@ for artifact in "$@"; do
       if [[ "$s" == *"$home"* ]]; then
         findings+="    $rel: ${s:0:160}"$'\n'
       elif grep -q -w -F -e "$user" <<<"$s"; then
-        if allowed "$name" "$rel" "$s"; then
+        if allowed "$name" "$s"; then
           exempted=$((exempted + 1))
         else
           findings+="    $rel: ${s:0:160}"$'\n'

@@ -1,23 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Reviewed exceptions for scripts/check-paths.sh (ADR-023).
+# Reviewed exceptions for scripts/check-paths.sh (ADR-023, ADR-025).
 #
-# Format, one entry per line (whitespace separated):
-#   USER  ARTIFACT  ENTRY  EXACT-STRING
-# An entry exempts a `strings -a` line only when the build user (`id -un`) is
-# USER, the artifact basename equals ARTIFACT, the path inside the unpacked
-# archive equals ENTRY and the whole line equals EXACT-STRING (no globs).
-# It applies only to user-name matches: a match of $HOME is never exempted.
-# Entries for release APKs (*release*) and AARs are ignored by the checker.
-# If a dependency update moves the string to another dex file, CI fails and
-# the entry must be reviewed again, on purpose.
-# Every entry needs a comment with the cause. Never add the developer's own
-# user name here: fix the build instead.
+# Format, one entry per line:
+#   USER  EXACT-STRING
+# EXACT-STRING is the rest of the line after USER and the blanks that follow.
+# An entry exempts a `strings -a` line (UTF-8 or UTF-16LE) of an APK, debug or
+# release, in any archive entry, only when the build user (`id -un`) is USER
+# and the whole line equals EXACT-STRING (no globs). It applies only to
+# user-name matches: a match of $HOME is never exempted, entries containing a
+# '/' are ignored, and AARs are never exempted.
+# Every entry needs a comment with the cause and the dependency it comes from.
+# Never add the developer's own user name here: fix the build instead.
 
-# GitHub-hosted runners build as user `runner`, a dictionary word. Debug dex
-# files keep local variable names, and androidx.compose.ui (ui 1.13.0)
-# TextInputServiceAndroid has a local `runner: Executor`, so the dex string
-# table holds the bare identifier "runner". It is code from a checksummed
-# dependency, not a path of the build machine. Release dex files drop local
-# variable names and are not covered by this entry.
-runner  app-debug.apk  classes10.dex  runner
+# GitHub-hosted runners build as user `runner`, a dictionary word that is also
+# a code identifier in checksummed dependencies, not a path of the build
+# machine:
+# - androidx.compose.ui (ui 1.13.0) TextInputServiceAndroid has a local
+#   `runner: Executor` (debug dex keeps local variable names), and the release
+#   dex string table holds the bare identifier "runner" since androidx.paging
+#   came in (P8a, M1).
+runner  runner
+# - androidx.paging (paging-common, P8a of M1): SingleRunner
+#   CancelIsolatedRunnerException message.
+runner  Cancelled isolated runner

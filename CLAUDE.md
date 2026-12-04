@@ -97,7 +97,8 @@ make engine        # gomobile bind (arm64 + arm + amd64, -androidapi 29, -javapk
 make check-16k     # ABI arm64-v8a, armeabi-v7a, x86_64 presenti; LOAD a 16 KB solo per i 64 bit
 make check-paths   # $HOME/nome utente in engine.aar e negli APK: avviso (debug), errore (release o CHECK_PATHS_STRICT=1,
                    #   che esige anche la presenza di engine.aar, app-debug.apk e app-release-unsigned.apk)
-                   #   eccezioni esatte e motivate in scripts/check-paths.allow (mai per $HOME)
+                   #   eccezioni per stringa esatta e utente, motivate, in scripts/check-paths.allow (APK debug e release;
+                   #   mai per $HOME, stringhe con / o AAR; ADR-025)
 make test-scripts  # autotest di check-paths (anche UTF-16LE) su archivi sintetici (identità finta, es. utente `runner`
                    #   della CI) e di check-wrapper (jar alterato o mancante, gradle-wrapper.properties sbagliato)
 make ci            # test-scripts, check-wrapper, test-geodata, geodata, test-engine, engine, check-16k, test-android,
