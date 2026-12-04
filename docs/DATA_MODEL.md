@@ -4,6 +4,8 @@ Schema esportato in `android/core/data/schemas/` (`exportSchema = true`), Room 3
 
 Convenzioni: timestamp in **ms epoch UTC**; nessuna foreign key (la retention cancella flussi e query senza toccare sessioni e app, nessuna cascata); un solo writer (`EventIngestor`, `Dispatchers.IO.limitedParallelism(1)`) con flush a batch in transazione.
 
+Ingestione (P8a, ADR-073): `EventIngestor` fonde in memoria gli eventi di un flusso e scrive una transazione per flush (1 s dopo il primo evento nel buffer a schermo acceso, 10 s a schermo spento, subito a 500 eventi, a fine sessione). Un flusso già scritto viene poi aggiornato con `COALESCE` (le colonne assenti dall'evento restano invariate, i contatori non scendono mai). La riga di `sessions` nasce all'avvio della VPN o con il primo evento. A fine sessione i flussi aperti si chiudono con `lost`; all'avvio dell'app le sessioni rimaste aperte si chiudono con `lost` all'ultimo istante noto (inizio della sessione, ultimo inizio o fine di flusso, ultima query; gli istanti dei `flow_update` non sono salvati, quindi è un limite inferiore). Le enumerazioni si salvano come testo del formato degli eventi. Lo schema esportato in `android/core/data/schemas/` deve coincidere con quello committato (`make check-schemas`, in `make ci`).
+
 ## Schema di M1 (versione 1)
 
 ### `sessions`
@@ -59,7 +61,7 @@ Una riga per esecuzione del motore (avvio della VPN).
 | startTs | INT ms | = `flow_open.ts`, arrivo del primo pacchetto del flusso (SYN o primo datagramma), ms epoch UTC |
 | endTs | INT ms? | `null` se aperto |
 | bytesUp / bytesDown | INT | contatori assoluti dell'ultimo evento |
-| screenOn | BOOL | all'apertura (ADR-045) |
+| screenOn | BOOL | all'apertura (ADR-045); fino a P8b stato al momento della scrittura, da P8b stato a `startTs` |
 | appForeground | BOOL? | all'apertura; `null` senza "Accesso all'utilizzo" |
 | upstream | TEXT | `direct` (`wireguard` da M5) |
 | closeReason | TEXT? | `fin`, `rst`, `idle`, `network_change`, `stop`, `error`, `dial_failed` (motore) e `lost` (Kotlin); UDP mai `fin`/`rst` (ADR-063) |

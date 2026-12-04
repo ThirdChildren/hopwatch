@@ -101,10 +101,12 @@ make check-paths   # $HOME/nome utente in engine.aar e negli APK: avviso (debug)
 make test-scripts  # autotest di check-paths (anche UTF-16LE) su archivi sintetici (identità finta, es. utente `runner`
                    #   della CI) e di check-wrapper (jar alterato o mancante, gradle-wrapper.properties sbagliato)
 make ci            # test-scripts, check-wrapper, test-geodata, geodata, test-engine, engine, check-16k, test-android,
-                   #   apk, apk-release, poi check-paths strict. Stessi passi in locale e in CI (il job `ci` di
+                   #   check-schemas, apk, apk-release, poi check-paths strict. Stessi passi in locale e in CI (il job `ci` di
                    #   .github/workflows/ci.yml esegue solo questo; `geodata-mirror`, solo push su main, esegue solo
                    #   data/fetch-geodata.sh, senza ripristinare cache, e pubblica il mirror con comandi gh scritti
                    #   nel workflow, ADR-048)
+make check-schemas # dopo una build: android/core/data/schemas come nel commit (o in stage), 1.json versionato;
+                   #   in make ci dopo test-android (ADR-074)
 make check-wrapper # SHA-256 di android/gradle/wrapper/gradle-wrapper.jar e righe distributionUrl/distributionSha256Sum di
                    #   gradle-wrapper.properties = valori fissati nel Makefile per Gradle 9.6.0 (ADR-053); prerequisito
                    #   di test-android, apk, apk-release. Aggiornare Gradle = aggiornare GRADLE_VERSION,

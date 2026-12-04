@@ -80,13 +80,23 @@ public data class FlowEndpoint(
     }
 }
 
-/** Where the flow name comes from (`domainSrc`). Priority: SNI > HTTP > DNS. */
+/**
+ * Where the flow name comes from (`domainSrc`). Priority, applied by the
+ * engine: SNI > HTTP > DNS > SNI_OUTER (ADR-066).
+ */
 public enum class DomainSource(
     internal val wire: String,
 ) {
     SNI("sni"),
     HTTP("http"),
     DNS("dns"),
+
+    /**
+     * Outer `server_name` of a ClientHello with ECH, used only for a flow
+     * without another name: an uncertain name (with ECH GREASE usually the
+     * real one). A name from DNS arriving later replaces it (ADR-066).
+     */
+    SNI_OUTER("sni_outer"),
     NONE("none"),
 
     /** A source added by a later milestone (`quic` in M2). */
@@ -164,6 +174,9 @@ public data class FlowOpen(
 /**
  * `flow_update`: absolute counters (never deltas) and the metadata that
  * changed since the previous event of the flow (null when unchanged).
+ * [echFront]: outer name of an ECH ClientHello that is a known ECH
+ * `public_name` (the front server, not the destination; ADR-066); it never
+ * becomes [domain].
  */
 @Serializable
 public data class FlowUpdate(
@@ -175,6 +188,7 @@ public data class FlowUpdate(
     @SerialName("domainSrc") public val rawDomainSrc: String? = null,
     public val alpn: String? = null,
     public val ech: Boolean? = null,
+    public val echFront: String? = null,
     public val geo: FlowGeo? = null,
 ) : EngineEvent {
     public val domainSrc: DomainSource? get() = rawDomainSrc?.let(DomainSource::fromWire)

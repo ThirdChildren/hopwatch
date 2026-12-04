@@ -17,6 +17,8 @@ import dev.hopwatch.R
 import dev.hopwatch.core.engine.EngineConfig
 import dev.hopwatch.core.engine.EngineState
 import dev.hopwatch.core.engine.StartResult
+import dev.hopwatch.core.model.SessionEndReason
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,6 +66,9 @@ class HopVpnService : VpnService() {
     private var session: Job? = null
     private var stopping = false
 
+    // Main thread only: the engine run of this service, once started.
+    private var runId: Long? = null
+
     override fun onCreate() {
         super.onCreate()
         graph = (application as HopWatchApplication).graph
@@ -103,6 +108,7 @@ class HopVpnService : VpnService() {
     override fun onRevoke() {
         // Another VPN app took over, or the user disconnected from Settings.
         // Not calling super: it would stopSelf() before the engine is stopped.
+        noteEndReason(SessionEndReason.REVOKE)
         stopVpn(VpnState.Off)
     }
 
@@ -127,8 +133,9 @@ class HopVpnService : VpnService() {
     /**
      * `adb shell dumpsys activity service dev.hopwatch/.vpn.HopVpnService`:
      * VPN state, engine counters (A11 in docs/plans/M0.md; the api.2 fields
-     * of docs/ENGINE_API.md, `Stats()`), the event pipeline and the events
-     * received by type. Counters only, never addresses, domains or app
+     * of docs/ENGINE_API.md, `Stats()`), the event pipeline, the ingestor and
+     * the database (`db:`, docs/plans/M1.md §5: counts and percentages for
+     * B2, B3, B6, B8). Counters only, never addresses, domains or app
      * names: it also works on release builds, where `run-as` does not.
      * dumpsys needs the DUMP permission (adb shell), and runs on a binder thread.
      */
@@ -143,7 +150,21 @@ class HopVpnService : VpnService() {
         val stats = runBlocking { withTimeoutOrNull(DUMP_TIMEOUT_MS) { graph.engineClient.stats() } }
         writer.println("stats: $stats")
         writer.println("pipeline: ${graph.engineClient.pipelineStats()}")
-        writer.println("events: ${graph.eventCounters.snapshot()}")
+        writer.println("ingest: ${graph.ingestor.stats()}")
+        val db =
+            runBlocking {
+                withTimeoutOrNull(DUMP_TIMEOUT_MS) {
+                    try {
+                        graph.flowRepository.diagnostics(System.currentTimeMillis(), graph.databaseBytes())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "db diagnostics failed: ${e.javaClass.simpleName}")
+                        null
+                    }
+                }
+            }
+        writer.println("db: ${db ?: "unavailable"}")
     }
 
     private fun startVpn(fromApp: Boolean) {
@@ -190,6 +211,10 @@ class HopVpnService : VpnService() {
                     return stopVpn(VpnState.Error(reason))
                 }
             }
+        this.runId = runId
+        // The session row exists even if no flow ever comes (VPN coverage of the snapshot).
+        val ingestor = graph.ingestor
+        graph.appScope.launch { ingestor.runStarted(runId) }
         val alwaysOn = isAlwaysOn()
         graph.vpnState.set(VpnState.On(alwaysOn = alwaysOn, lockdown = isLockdownEnabled()))
         graph.notifications.showStatus(showStopAction = !alwaysOn)
@@ -202,11 +227,17 @@ class HopVpnService : VpnService() {
         Log.w(TAG, "engine stopped by a fatal error: ${failure.code}")
         if (prepare(this) != null) {
             // The TUN died because the VPN was taken away, not because of a bug.
+            noteEndReason(SessionEndReason.REVOKE)
             stopVpn(VpnState.Off)
         } else {
             graph.notifications.showEngineFailure(failure.code)
             stopVpn(VpnState.Error(VpnError.ENGINE_FAILED, failure.code))
         }
+    }
+
+    /** Before `EngineClient.stop()`: the ingestor ends the session with this reason (default `stop`). */
+    private fun noteEndReason(reason: SessionEndReason) {
+        runId?.let { graph.ingestor.noteEndReason(it, reason) }
     }
 
     /** Runs on Dispatchers.IO, inside EngineClient.start. Returns a detached fd, owned by the engine. */

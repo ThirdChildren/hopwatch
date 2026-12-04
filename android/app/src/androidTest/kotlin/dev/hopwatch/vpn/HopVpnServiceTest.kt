@@ -61,7 +61,8 @@ class HopVpnServiceTest {
 
     @Test
     fun forwardsHttpThroughTheVpnAndStopRestoresTheNetwork() {
-        val eventsBefore = graph.eventCounters.snapshot()
+        val eventsBefore = graph.ingestor.stats()
+        val sessionsBefore = runBlocking { graph.database.sessionDao().count() }
         context.startService(serviceIntent(HopVpnService.ACTION_START))
         val on = awaitState { it is VpnState.On || it is VpnState.Error }
         assertTrue("VPN did not start: $on", on is VpnState.On)
@@ -76,20 +77,29 @@ class HopVpnServiceTest {
         assertTrue("TCP flow not forwarded by the engine", after.tcpOpened > before.tcpOpened)
         assertTrue("no bytes from upstream", after.bytesDown > before.bytesDown)
         assertEquals("routing loop: unprotected sockets", 0L, after.protectErrors)
-        // api.2 events (docs/plans/M1.md, P7a): the flow reaches the consumer.
-        awaitCondition("no flow_open event") { graph.eventCounters.snapshot().flowOpen > eventsBefore.flowOpen }
+        // api.2 events (docs/plans/M1.md, P7a) reach the ingestor and Room (P8a).
+        awaitCondition("no flow_open event") { graph.ingestor.stats().flowOpen > eventsBefore.flowOpen }
+        awaitCondition("no flow written to Room") { graph.ingestor.stats().flowsInserted > eventsBefore.flowsInserted }
 
         context.startService(serviceIntent(HopVpnService.ACTION_STOP))
         assertEquals(VpnState.Off, awaitState { it == VpnState.Off || it is VpnState.Error })
         assertFalse(graph.engineClient.isRunning())
-        awaitCondition("the run did not end") { graph.eventCounters.snapshot().runsEnded > eventsBefore.runsEnded }
-        val events = graph.eventCounters.snapshot()
+        awaitCondition("the run did not end") { graph.ingestor.stats().runsEnded > eventsBefore.runsEnded }
+        val events = graph.ingestor.stats()
         assertEquals(
             "every flow_open has its flow_close once the run ended",
             events.flowOpen - eventsBefore.flowOpen,
             events.flowClose - eventsBefore.flowClose,
         )
         assertEquals("engine queue overflow", eventsBefore.droppedByEngine, events.droppedByEngine)
+        assertEquals("database writes failed", eventsBefore.writeErrors, events.writeErrors)
+        assertEquals("flows closed as lost after a clean stop", eventsBefore.lostFlows, events.lostFlows)
+        // B6: after a stop no flow of the session stays open, and the session is closed.
+        val sessions = runBlocking { graph.database.sessionDao().all() }
+        assertEquals(sessionsBefore + 1, sessions.size)
+        assertEquals("stop", sessions.last().endReason)
+        assertEquals(0, runBlocking { graph.database.flowDao().countOpen() })
+        assertTrue(runBlocking { graph.database.flowDao().bySession(sessions.last().id) }.isNotEmpty())
         val pipeline = graph.engineClient.pipelineStats()
         assertEquals(0L, pipeline.consumerErrors)
         assertEquals(0L, pipeline.stalePayloads)

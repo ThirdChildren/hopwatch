@@ -18,6 +18,8 @@ android {
 
 dependencies {
     api(project(":core:model"))
+    // EventIngestor is the EngineEventConsumer of EngineClient (decoded api.2 events).
+    api(project(":core:engine"))
 
     // AndroidSQLiteDriver: the system SQLite, no native library in the APK.
     // sqlite-bundled must never be an implementation/runtime dependency.
@@ -25,13 +27,15 @@ dependencies {
     // PagingSource from DAO queries (paging-common comes with it).
     api(libs.androidx.room3.paging)
     api(libs.kotlinx.coroutines.android)
+    // dns_queries.answers is a JSON array of strings.
+    implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)
     testImplementation(libs.androidx.paging.testing)
     testImplementation(libs.androidx.room3.testing)
-    // Host-JVM SQLite for DAO tests without an emulator, if the P8a spike keeps it.
+    // Host-JVM SQLite: DAO, ingestor and schema tests run in make ci (P8a spike).
     testImplementation(libs.androidx.sqlite.bundled.jvm)
 
     androidTestImplementation(libs.androidx.test.runner)

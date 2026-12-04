@@ -156,6 +156,49 @@ class EngineEventsTest {
     }
 
     @Test
+    fun decodesEchFrontAndOuterSni() {
+        // ADR-066, update of 2026-12-03: produced by the engine from P5a.
+        val events =
+            decode(
+                """[{"t":"flow_update","id":7,"ts":10,"up":517,"down":0,"alpn":"h2","ech":true,""" +
+                    """"echFront":"cloudflare-ech.com"},""" +
+                    """{"t":"flow_update","id":8,"ts":11,"up":517,"down":0,"domain":"example.org",""" +
+                    """"domainSrc":"sni_outer","alpn":"h2","ech":true}]""",
+            )
+
+        val front = events[0] as FlowUpdate
+        assertEquals("cloudflare-ech.com", front.echFront)
+        assertNull("a front is not the flow name", front.domain)
+        assertNull(front.domainSrc)
+        assertEquals(true, front.ech)
+
+        val outer = events[1] as FlowUpdate
+        assertEquals("example.org", outer.domain)
+        assertEquals(DomainSource.SNI_OUTER, outer.domainSrc)
+        assertEquals("sni_outer", outer.rawDomainSrc)
+        assertNull(outer.echFront)
+    }
+
+    @Test
+    fun flowOpenWithOuterSniSource() {
+        val open =
+            decodeOne<FlowOpen>(
+                """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:443",""" +
+                    """"uid":10001,"domain":"example.org","domainSrc":"sni_outer"}""",
+            )
+
+        assertEquals(DomainSource.SNI_OUTER, open.domainSrc)
+    }
+
+    @Test
+    fun malformedEchFrontDropsTheUpdate() {
+        assertDropped(
+            """{"t":"flow_update","id":1,"ts":1,"up":1,"down":0,"echFront":5}""",
+            """{"t":"flow_update","id":1,"ts":1,"up":1,"down":0,"echFront":["a"]}""",
+        )
+    }
+
+    @Test
     fun countersBeyondIntRangeAreKept() {
         val update = decodeOne<FlowUpdate>("""{"t":"flow_update","id":1,"ts":1,"up":9007199254740993,"down":0}""")
 
