@@ -69,8 +69,10 @@ type batcher struct {
 	mu      sync.Mutex
 	queue   []*queued
 	updates map[uint32]*queued // pending flow_update by flow id, for merging
-	dropped int64              // since the last events_dropped
-	closed  bool
+	// upstream is the newest dns_upstream event still queued.
+	upstream *queued
+	dropped  int64 // since the last events_dropped
+	closed   bool
 
 	totalDropped atomic.Int64
 	// delivered counts the payloads handed to the sink (tests).
@@ -146,6 +148,44 @@ func errorEventJSON(ts int64, code string, fatal bool, msg string) []byte {
 	b = append(b, `,"msg":`...)
 	b = flow.AppendJSONString(b, msg)
 	return append(b, '}')
+}
+
+// dnsUpstreamEventJSON is the dns_upstream event (ADR-051): the new state
+// of the DoT upstream and, when failing, the error class. Never an
+// address or a name.
+func dnsUpstreamEventJSON(ts int64, state, errClass string) []byte {
+	b := make([]byte, 0, 80)
+	b = append(b, `{"t":"dns_upstream","ts":`...)
+	b = strconv.AppendInt(b, ts, 10)
+	b = append(b, `,"state":`...)
+	b = flow.AppendJSONString(b, state)
+	if errClass != "" {
+		b = append(b, `,"err":`...)
+		b = flow.AppendJSONString(b, errClass)
+	}
+	return append(b, '}')
+}
+
+// emitDNSUpstream queues a dns_upstream event. It never blocks: the DoT
+// forwarder calls it with its lock held. The event is never dropped, so
+// that the app always learns the last state: with the queue full it
+// replaces the dns_upstream event still queued, if there is one, or goes
+// beyond the limit (by one event at most, like the fatal errors).
+func (b *batcher) emitDNSUpstream(state, errClass string) {
+	raw := dnsUpstreamEventJSON(b.now().UnixMilli(), state, errClass)
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	if len(b.queue) >= b.limit && b.upstream != nil {
+		b.upstream.raw = raw
+		b.mu.Unlock()
+		return
+	}
+	q := &queued{raw: raw}
+	b.upstream = q
+	b.pushLocked(q)
 }
 
 // emitError queues an engine_error. A fatal error is never dropped and is
@@ -269,6 +309,9 @@ func (b *batcher) deliver() int {
 	for _, q := range evs {
 		if q.raw == nil && q.flow.Kind == flow.KindUpdate && b.updates[q.flow.ID] == q {
 			delete(b.updates, q.flow.ID)
+		}
+		if q == b.upstream {
+			b.upstream = nil
 		}
 	}
 	b.mu.Unlock()

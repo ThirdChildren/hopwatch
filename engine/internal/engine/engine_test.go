@@ -261,6 +261,13 @@ func TestEngineForwardsOverTunFd(t *testing.T) {
 	defer func() { _ = u.Close() }()
 	roundTrip(t, u, "datagram")
 
+	// The forwarders count the bytes after writing them, so the echo can
+	// come back before the upstream bytes are counted: wait for them.
+	want := int64(len("hello over the tun fd") + len("datagram"))
+	waitUntil(t, "byte counters", func() bool {
+		s := h.eng.Stats()
+		return s.BytesUp == want && s.BytesDown == want
+	})
 	s := h.eng.Stats()
 	if s.TCPOpened != 1 || s.TCPActive != 1 || s.UDPOpened != 1 || s.UDPActive != 1 {
 		t.Errorf("Stats = %+v, want one active TCP flow and one UDP association", s)

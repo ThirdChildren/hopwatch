@@ -40,7 +40,8 @@ func TestParseConfigValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := Config{MTU: 1400, LogLevel: "debug", BatchIntervalMs: 250, FlowUpdateIntervalMs: DefaultFlowUpdateIntervalMs}
+	want := DefaultConfig()
+	want.MTU, want.LogLevel, want.BatchIntervalMs = 1400, "debug", 250
 	if !got.Equal(want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
@@ -73,8 +74,7 @@ func TestParseConfigNullValueKeepsDefault(t *testing.T) {
 
 func TestParseConfigIgnoresUnknownKeys(t *testing.T) {
 	// The full example from docs/ENGINE_API.md, with keys that belong to
-	// later steps (dnsUpstream, dotServer, dnsFallback: M1-P5c) or later
-	// milestones (probes), must be accepted.
+	// later milestones (probes), must be accepted.
 	in := `{ "mtu": 1500, "logLevel": "warn", "batchIntervalMs": 500,
 	  "fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1", "fe80::1%wlan0"],
 	  "dnsUpstream": "dot", "dnsFallback": "none",
@@ -90,6 +90,8 @@ func TestParseConfigIgnoresUnknownKeys(t *testing.T) {
 	want := DefaultConfig()
 	want.FakeDNS = "10.111.222.2"
 	want.DNSServers = []string{"192.0.2.1", "fe80::1%wlan0"}
+	want.DNSUpstream = DNSUpstreamDoT
+	want.DoTServer = &DoTServerConfig{Name: "dns.quad9.net", Addrs: []string{"9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"}}
 	if !got.Equal(want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
@@ -207,7 +209,7 @@ func TestApplyUpdate(t *testing.T) {
 
 	// Only the accepted keys change; the others are ignored.
 	got, err := base.ApplyUpdate(`{"dnsServers": ["2001:db8::53"], "flowUpdateIntervalMs": 2000,
-	  "mtu": 9000, "logLevel": "debug", "fakeDns": "", "batchIntervalMs": 50, "dnsUpstream": "dot"}`)
+	  "mtu": 9000, "logLevel": "debug", "fakeDns": "", "batchIntervalMs": 50, "echFronts": ["a.example"]}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -347,6 +349,12 @@ func FuzzParseConfig(f *testing.F) {
 	f.Add(`{}`)
 	f.Add(`{"fakeDns": "10.111.222.2", "dnsServers": ["10.111.222.3", "::1"]}`)
 	f.Add(`[`)
+	// DoT (M1-P5c).
+	f.Add(`{"fakeDns": "10.111.222.2", "dnsUpstream": "dot", "dnsFallback": "none", "dotServer": ` + quad9 + `}`)
+	f.Add(`{"fakeDns": "10.111.222.2", "dnsUpstream": "dot", "dnsFallback": "network", "dotServer": {"name": "One.One.One.One", "addrs": ["::ffff:1.1.1.1", "fe80::1%wlan0"]}}`)
+	f.Add(`{"fakeDns": "10.111.222.2", "dnsUpstream": "dot", "dotServer": {"name": "dns.test", "addrs": ["10.111.222.1", "::ffff:127.0.0.1"]}}`)
+	f.Add(`{"dnsUpstream": "dot", "dotServer": null}`)
+	f.Add(`{"dotServer": {"name": "9.9.9.9", "addrs": []}}`)
 	f.Fuzz(func(t *testing.T, in string) {
 		cfg, err := ParseConfig(in)
 		if err != nil {
@@ -372,9 +380,32 @@ func FuzzParseConfig(f *testing.F) {
 }
 
 // checkRelayable: with fakeDns, no accepted DNS server is loopback,
-// unspecified or in the /30 of fakeDns.
+// unspecified or in the /30 of fakeDns; no DoT address is loopback or
+// unspecified, nor in that /30 with fakeDns; DoT mode always has a
+// resolver with a valid name and 1 to 4 addresses.
 func checkRelayable(t *testing.T, cfg Config) {
 	t.Helper()
+	if cfg.DNSUpstream == DNSUpstreamDoT && cfg.DoTServer == nil {
+		t.Fatal("dot mode without a resolver")
+	}
+	if cfg.DNSUpstream != DNSUpstreamDoT && cfg.DNSUpstream != DNSUpstreamNetwork ||
+		cfg.DNSFallback != DNSFallbackNone && cfg.DNSFallback != DNSFallbackNetwork {
+		t.Fatalf("dnsUpstream %q, dnsFallback %q", cfg.DNSUpstream, cfg.DNSFallback)
+	}
+	if s := cfg.dotServer(); s != nil {
+		if !validDoTName(s.Name) || len(s.Addrs) == 0 || len(s.Addrs) > MaxDoTAddrs || len(s.Addrs) != len(cfg.DoTServer.Addrs) {
+			t.Fatalf("accepted resolver %+v", s)
+		}
+		for _, a := range s.Addrs {
+			u := a.Unmap().WithZone("")
+			if u.IsLoopback() || u.IsUnspecified() {
+				t.Fatalf("accepted DoT address %v", a)
+			}
+			if cfg.FakeDNS != "" && netip.PrefixFrom(netip.MustParseAddr(cfg.FakeDNS), 30).Masked().Contains(u) {
+				t.Fatalf("accepted DoT address %v with fakeDns %v", a, cfg.FakeDNS)
+			}
+		}
+	}
 	if cfg.FakeDNS == "" {
 		return
 	}

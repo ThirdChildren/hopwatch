@@ -52,16 +52,29 @@
 //     false). The app then calls [Stop], which stays idempotent.
 //   - [OnNetworkChanged] closes every upstream connection (RST to TCP apps,
 //     UDP associations dropped) so that apps reconnect on the new network.
-//   - [UpdateConfig] changes dnsServers and flowUpdateIntervalMs while
-//     running.
+//   - [UpdateConfig] changes dnsServers, dnsUpstream, dotServer,
+//     dnsFallback and flowUpdateIntervalMs while running.
 //   - With fakeDns set, UDP and TCP to port 53 of that address go to the
-//     fake DNS of the engine, which relays each query unchanged to the
-//     dnsServers (2 s per server, then the next one) and answers SERVFAIL
-//     itself when none answers; TCP to any other port of it (853
-//     included), or beyond 64 TCP connections at a time, is reset at once
-//     and UDP to another port dropped. dnsServers may not contain fakeDns,
-//     an address of its /30 nor a loopback address. Nothing is ever
-//     dialed towards fakeDns, and these exchanges are not flows.
+//     fake DNS of the engine. With dnsUpstream "network" it relays each
+//     query unchanged to the dnsServers (2 s per server, then the next
+//     one); with "dot" it sends it over DNS over TLS to dotServer (port
+//     853, certificate verified against dotServer.name and the system CAs
+//     not disabled by the user, no TLS session resumption, one connection
+//     with many queries in flight, closed after 30 s without queries; 4 s
+//     per query in all, 5 s per connection and handshake, 3 s per query
+//     and address, the next address after a failure or after 1 s still
+//     connecting; after a failure on every address, 20 s in which the
+//     queries fail at once, then one query at a time tries again). A
+//     server answering SERVFAIL, NOTIMP or REFUSED is followed by the
+//     next one. When no server answers the engine answers SERVFAIL
+//     itself, or, with dnsFallback "network" after a DoT failure, relays
+//     the query in clear text to the dnsServers. TCP
+//     to any other port of fakeDns (853 included), or beyond 64 TCP
+//     connections at a time, is reset at once and UDP to another port
+//     dropped. dnsServers and dotServer.addrs may not contain fakeDns, an
+//     address of its /30 nor a loopback address. Nothing is ever dialed
+//     towards fakeDns, and these exchanges (DoT connections included) are
+//     not flows.
 //   - [LoadGeoDB] loads the country and ASN databases into a registry of
 //     the process, independent of Start and Stop; the flows opened
 //     afterwards carry geo in flow_open. [LookupGeo] looks addresses up in
@@ -82,6 +95,7 @@
 //	 {"t":"flow_close","id":1842,"ts":1764150030000,"up":6144,"down":40960,"reason":"fin"},
 //	 {"t":"flow_close","id":1843,"ts":1764150031001,"up":0,"down":0,
 //	  "reason":"dial_failed","err":"unreachable"},
+//	 {"t":"dns_upstream","ts":1764150000500,"state":"failing","err":"tls_verify"},
 //	 {"t":"events_dropped","ts":1764150040000,"n":42},
 //	 {"t":"engine_error","ts":1764150200000,"code":"tun_read","fatal":true,"msg":"..."}]
 //
@@ -106,6 +120,14 @@
 // while no flow changes. flow_close carries the final counters and reason:
 // fin, rst, idle, network_change, stop, error or dial_failed (with err =
 // refused, timeout, unreachable, permission, other or protect).
+//
+// dns_upstream reports a change of the DoT upstream (Stats.dotState: off,
+// idle, ok, failing), never one event per query and none at Start; err,
+// only with failing, is tls_verify (certificate not valid for the name,
+// expired or not issued by a system CA), tls_handshake, timeout, refused,
+// unreachable, permission, protect or other. It never carries an address
+// or a name, and it is never dropped: with the event queue full the last
+// state replaces the one still waiting.
 //
 // engine_error code is one of tun_read, tun_write, panic, protect, stack.
 // With fatal=true the app stops the VPN and notifies the user; with

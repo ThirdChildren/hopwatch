@@ -60,6 +60,18 @@ type Stats struct {
 	// and that are waiting for their retry time (at most 1024).
 	UDPNegEntries int64 `json:"udpNegEntries"`
 
+	// Added in M1-P5c (api.2), DNS over TLS (ADR-051). DoTState is off,
+	// idle, ok or failing (off also without the fake DNS); DoTQueries
+	// counts the queries forwarded over DoT, DoTFailures those that failed
+	// on every address of the resolver, DoTHandshakes the TLS handshakes
+	// completed, DNSFallbacks the queries sent in clear text after a DoT
+	// failure (dnsFallback "network").
+	DoTState      string `json:"dotState"`
+	DoTQueries    int64  `json:"dotQueries"`
+	DoTFailures   int64  `json:"dotFailures"`
+	DoTHandshakes int64  `json:"dotHandshakes"`
+	DNSFallbacks  int64  `json:"dnsFallbacks"`
+
 	// Added in M1-P6 (api.2): which GeoIP databases are loaded in the
 	// process registry, also while the engine is stopped.
 	Geo GeoLoaded `json:"geo"`
@@ -81,14 +93,18 @@ type DialErrorsBy struct {
 }
 
 // StoppedStats is the snapshot of a stopped engine: every counter is zero,
-// geo reflects the process registry.
+// dotState is off, geo reflects the process registry.
 func StoppedStats() Stats {
-	return Stats{Geo: geoLoaded(geo.Default())}
+	return Stats{DoTState: "off", Geo: geoLoaded(geo.Default())}
 }
 
-// JSON encodes the snapshot. Stats only holds integers, so encoding cannot
-// fail; the fallback keeps the result valid JSON regardless.
+// JSON encodes the snapshot (an empty dotState as off). Stats only holds
+// integers and strings, so encoding cannot fail; the fallback keeps the
+// result valid JSON regardless.
 func (s Stats) JSON() string {
+	if s.DoTState == "" {
+		s.DoTState = "off"
+	}
 	b, err := json.Marshal(s)
 	if err != nil {
 		return "{}"

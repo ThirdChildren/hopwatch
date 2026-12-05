@@ -27,9 +27,16 @@ const (
 )
 
 // Upstream labels of an Answer (the dns.upstream field of the events,
-// docs/ENGINE_API.md). UpstreamDoT and UpstreamFallback arrive in M1-P5c.
+// docs/ENGINE_API.md).
 const (
+	// UpstreamNetwork: in clear text to the DNS servers of the network
+	// (dnsUpstream "network").
 	UpstreamNetwork = "network"
+	// UpstreamDoT: over DNS over TLS to the configured resolver.
+	UpstreamDoT = "dot"
+	// UpstreamFallback: in clear text to the DNS servers of the network
+	// after DoT failed (dnsFallback "network").
+	UpstreamFallback = "fallback"
 )
 
 // Answer is the response of a resolver to a relayed query.
@@ -47,8 +54,8 @@ type Answer struct {
 // answers SERVFAIL. ctx is cancelled when the network changes or the
 // engine stops.
 //
-// The plain DNS forwarder of M1-P5a is NetworkForwarder; the DNS over TLS
-// one (ADR-051) arrives in M1-P5c behind the same interface.
+// NetworkForwarder relays in clear text, DoTForwarder (ADR-051) over DNS
+// over TLS; Selector picks one of them from the configuration.
 type Forwarder interface {
 	Forward(ctx context.Context, query []byte, t Transport) (Answer, error)
 }
@@ -69,7 +76,10 @@ var errBadResponse = errors.New("dns: malformed response")
 // per query, UDP for the queries that came over UDP and TCP for those that
 // came over TCP, DefaultServerTimeout per server, then the next one. It
 // starts from the last server that answered, so that a dead first server
-// does not delay every query.
+// does not delay every query. A server that answers SERVFAIL, NOTIMP or
+// REFUSED is followed by the next one, like the stub resolver of Android;
+// if every server that answered did so, the last such answer is returned
+// (finding 32 of docs/plans/M1.md §13).
 type NetworkForwarder struct {
 	dialer      upstream.Dialer
 	timeout     time.Duration
@@ -115,6 +125,7 @@ func (f *NetworkForwarder) Forward(ctx context.Context, query []byte, t Transpor
 	}
 	start := int(l.preferred.Load()) % n
 	var err error
+	var lastAnswer []byte
 	for i := range n {
 		idx := (start + i) % n
 		sctx, cancel := context.WithTimeout(ctx, f.timeout)
@@ -126,6 +137,10 @@ func (f *NetworkForwarder) Forward(ctx context.Context, query []byte, t Transpor
 		}
 		cancel()
 		if err == nil {
+			if retryableRcode(resp) {
+				lastAnswer = resp
+				continue
+			}
 			if idx != start {
 				l.preferred.Store(uint32(idx))
 			}
@@ -135,8 +150,14 @@ func (f *NetworkForwarder) Forward(ctx context.Context, query []byte, t Transpor
 			return Answer{}, fmt.Errorf("dns forward: %w", context.Cause(ctx))
 		}
 	}
+	if lastAnswer != nil {
+		return Answer{Msg: lastAnswer, Upstream: UpstreamNetwork}, nil
+	}
 	return Answer{}, fmt.Errorf("dns forward: all %d servers failed: %w", n, err)
 }
+
+// HasServers reports whether at least one server is configured.
+func (f *NetworkForwarder) HasServers() bool { return len(f.servers.Load().addrs) > 0 }
 
 // exchangeUDP sends query to srv on a new protected UDP socket and waits
 // for a response with the same ID until ctx is done. Datagrams that are

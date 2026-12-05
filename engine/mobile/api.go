@@ -60,15 +60,24 @@ type EventSink interface {
 //
 //	{"mtu": 1500, "logLevel": "warn", "batchIntervalMs": 500,
 //	 "fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1", "fe80::1%wlan0"],
+//	 "dnsUpstream": "dot", "dnsFallback": "none",
+//	 "dotServer": {"name": "dns.quad9.net", "addrs": ["9.9.9.9", "2620:fe::fe"]},
 //	 "flowUpdateIntervalMs": 5000}
 //
 // mtu must be in [1280, 9000], logLevel one of debug, info, warn, error,
 // batchIntervalMs in [50, 10000] and flowUpdateIntervalMs in [1000, 60000].
 // fakeDns is a unicast IPv4 literal or "" (off, the default); dnsServers
 // holds up to 8 unicast IP literals (IPv6 with an optional %zone), the DNS
-// servers of the underlying network to which the fake DNS relays the
-// queries in clear text. dnsUpstream, dotServer and dnsFallback arrive in
-// M1-P5c (ignored until then).
+// servers of the underlying network. dnsUpstream is "network" (default:
+// the fake DNS relays the queries in clear text to dnsServers) or "dot"
+// (DNS over TLS on port 853 to dotServer, with the certificate verified
+// against dotServer.name and the system CAs of Android, never the user
+// CAs). dotServer, required with "dot", has a host name of 1 to 253
+// characters (letters, digits, hyphens; no trailing dot, no IP literal;
+// case-insensitive) and 1 to 4 IP literals, never loopback nor, with
+// fakeDns, fakeDns or an address of its /30. dnsFallback is "none"
+// (default: a query that fails over DoT gets SERVFAIL, never clear text)
+// or "network" (it goes in clear text to dnsServers).
 //
 // If the TUN fails later (read or write error), the engine emits a fatal
 // engine_error event and stops by itself: IsRunning then returns false. The
@@ -154,7 +163,8 @@ func IsRunning() bool {
 
 // OnNetworkChanged must be called by the app when the default network
 // changes. It closes every upstream connection (RST to TCP apps, UDP
-// associations dropped) so that apps reconnect on the new network; the
+// associations dropped, DoT connections and dials closed, the DoT
+// hold-down window ended) so that apps reconnect on the new network; the
 // flows closed this way have reason "network_change". It is a no-op
 // returning nil when the engine is not running.
 func OnNetworkChanged() error {
@@ -165,16 +175,17 @@ func OnNetworkChanged() error {
 }
 
 // UpdateConfig changes the configuration of the running engine. It accepts
-// only dnsServers and flowUpdateIntervalMs (dnsUpstream, dotServer and
-// dnsFallback from M1-P5c); other keys are ignored and a missing or null
-// key keeps its current value. Validation is the same as in Start: an
-// invalid value returns an error and leaves the configuration unchanged.
-// A new flowUpdateIntervalMs applies from the next update period, new
-// dnsServers from the next query of the fake DNS (a query cut off by
-// OnNetworkChanged is sent again to the new servers). The app
-// calls it on every change of the underlying network, before
-// OnNetworkChanged. It is a no-op returning nil when the engine is not
-// running.
+// only dnsServers, dnsUpstream, dotServer, dnsFallback and
+// flowUpdateIntervalMs; other keys are ignored and a missing or null key
+// keeps its current value. Validation is the same as in Start: an invalid
+// value returns an error and leaves the configuration unchanged. A new
+// flowUpdateIntervalMs applies from the next update period, new DNS
+// settings from the next query of the fake DNS (a query cut off by
+// OnNetworkChanged is sent again to the new servers); a change of
+// dnsUpstream or dotServer closes the open DoT connections. The app calls
+// it on every change of the underlying network, before OnNetworkChanged,
+// and on every change of the DNS settings. It is a no-op returning nil
+// when the engine is not running.
 func UpdateConfig(configJSON string) error {
 	e := current.Load()
 	if e == nil || !e.Running() {
@@ -250,6 +261,7 @@ func LookupGeo(ipsJSON string) (out string) {
 //	 "flowsOpened":534,"uidUnknown":2,"eventsDropped":0,
 //	 "dnsQueries":310,"dnsFailures":1,"dnsRejected":2,"echPublicNames":12,
 //	 "udpFailedDropped":19,"udpNegEntries":1,
+//	 "dotState":"ok","dotQueries":305,"dotFailures":0,"dotHandshakes":4,"dnsFallbacks":0,
 //	 "geo":{"country":true,"asn":true}}
 //
 // dialErrors counts the failed upstream dials other than protection
@@ -273,10 +285,23 @@ func LookupGeo(ipsJSON string) (out string) {
 // without a new dial because the last dial of their 5-tuple failed (one
 // dial_failed flow per 5-tuple, retried with a backoff from 1 s to 30 s),
 // udpNegEntries the 5-tuples currently waiting for such a retry.
+// dotState is the state of the DoT upstream: off (dnsUpstream network, or
+// no fake DNS), idle (no connection open, no failure since the last
+// success or since the resolver was set), ok (the last query got an
+// answer, or a connection was established after a failure) or failing
+// (the last query failed on every address; a query that ran out of time
+// while a connection was being opened counts only if that fails too).
+// dotQueries counts the queries forwarded over DoT, dotFailures those
+// that failed on every address of the resolver (each also answered with
+// SERVFAIL by the engine unless the fallback answered); the queries
+// refused at once in the 20 s after a failure count in neither (they get
+// SERVFAIL or the fallback like a failure). dotHandshakes counts the
+// TLS handshakes completed and dnsFallbacks the queries sent in clear
+// text after a DoT failure (dnsFallback network).
 // geo tells which GeoIP databases are loaded (LoadGeoDB).
 //
-// All counters are zero when the engine is not running; geo still reflects
-// the loaded databases. Later API levels
+// All counters are zero and dotState is off when the engine is not
+// running; geo still reflects the loaded databases. Later API levels
 // may add keys but never remove existing ones.
 func Stats() string {
 	e := current.Load()

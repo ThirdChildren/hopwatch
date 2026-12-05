@@ -24,11 +24,15 @@ func TestStatsJSONKeys(t *testing.T) {
 		// M1-P5a (api.2)
 		"dnsQueries", "dnsFailures", "dnsRejected", "echPublicNames", "udpFailedDropped",
 		"udpNegEntries",
+		// M1-P5c (api.2)
+		"dotQueries", "dotFailures", "dotHandshakes", "dnsFallbacks",
 	}
-	// M1-P6 (api.2), besides dialErrorsBy: the only non-integer keys.
+	// The only non-integer keys: dialErrorsBy, geo (M1-P6), dotState
+	// (M1-P5c, "off" in an empty snapshot).
 	objects := map[string]string{
 		"dialErrorsBy": "",
 		"geo":          `{"country":false,"asn":false}`,
+		"dotState":     `"off"`,
 	}
 	wantBy := []string{"refused", "timeout", "unreachable", "permission", "other"}
 	var got map[string]json.RawMessage
@@ -74,6 +78,7 @@ func TestStatsJSONValues(t *testing.T) {
 		DialErrors: 4, DialErrorsV6: 4, DialErrorsBy: DialErrorsBy{Unreachable: 3, Permission: 1},
 		NetworkChanges: 1, Goroutines: 57, GoHeapBytes: 7340032,
 		FlowsOpened: 534, UIDUnknown: 2, EventsDropped: 1,
+		DoTState: "failing", DoTQueries: 305, DoTFailures: 1, DoTHandshakes: 4, DNSFallbacks: 2,
 		Geo: GeoLoaded{Country: true},
 	}
 	var got Stats

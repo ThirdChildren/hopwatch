@@ -12,6 +12,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/ThirdChildren/hopwatch/engine/internal/dns"
 )
 
 // Configuration limits. They are part of the api.2 contract and are
@@ -37,6 +39,9 @@ const (
 	// maxZoneLen bounds the %zone of an IPv6 DNS server (an interface name
 	// or a numeric scope).
 	maxZoneLen = 64
+	// MaxDoTAddrs bounds dotServer.addrs; MaxDoTNameLen its name.
+	MaxDoTAddrs   = 4
+	MaxDoTNameLen = 253
 
 	// maxConfigBytes bounds the configJSON accepted by ParseConfig.
 	maxConfigBytes = 64 << 10
@@ -49,6 +54,22 @@ const (
 	DefaultBatchIntervalMs = 500
 	// DefaultFlowUpdateIntervalMs matches flow.DefaultUpdateInterval.
 	DefaultFlowUpdateIntervalMs = 5000
+	DefaultDNSUpstream          = DNSUpstreamNetwork
+	DefaultDNSFallback          = DNSFallbackNone
+)
+
+// Values of dnsUpstream and dnsFallback (ADR-039, ADR-051).
+const (
+	// DNSUpstreamNetwork relays the queries of the fake DNS in clear text
+	// to dnsServers.
+	DNSUpstreamNetwork = "network"
+	// DNSUpstreamDoT sends them over DNS over TLS to dotServer.
+	DNSUpstreamDoT = "dot"
+	// DNSFallbackNone answers SERVFAIL when DoT fails (never clear text).
+	DNSFallbackNone = "none"
+	// DNSFallbackNetwork sends a query that failed over DoT in clear text
+	// to dnsServers.
+	DNSFallbackNetwork = "network"
 )
 
 // ErrInvalidConfig is wrapped by every validation error returned by
@@ -67,7 +88,7 @@ var logLevels = map[string]slog.Level{
 //
 // Only the keys of api.2 known to this engine are decoded; unknown keys are
 // ignored so that the app can send keys meant for later steps or API
-// levels (dnsUpstream, dotServer and dnsFallback arrive in M1-P5c).
+// levels.
 type Config struct {
 	// MTU of the TUN interface, in bytes. Range [MinMTU, MaxMTU].
 	MTU int `json:"mtu"`
@@ -84,10 +105,52 @@ type Config struct {
 	// implied; the fake DNS relays the queries to them. Changed with
 	// UpdateConfig.
 	DNSServers []string `json:"dnsServers"`
+	// DNSUpstream is how the fake DNS forwards the queries:
+	// DNSUpstreamNetwork or DNSUpstreamDoT. Changed with UpdateConfig.
+	DNSUpstream string `json:"dnsUpstream"`
+	// DoTServer is the DoT resolver, required with DNSUpstreamDoT, allowed
+	// (and unused) otherwise. Changed with UpdateConfig.
+	DoTServer *DoTServerConfig `json:"dotServer"`
+	// DNSFallback is what happens to a query that failed over DoT:
+	// DNSFallbackNone (SERVFAIL) or DNSFallbackNetwork (clear text to
+	// DNSServers). Changed with UpdateConfig.
+	DNSFallback string `json:"dnsFallback"`
 	// FlowUpdateIntervalMs is the minimum period of the flow_update events
 	// of a flow. Range [MinFlowUpdateIntervalMs, MaxFlowUpdateIntervalMs];
 	// changed with UpdateConfig.
 	FlowUpdateIntervalMs int `json:"flowUpdateIntervalMs"`
+}
+
+// DoTServerConfig is the dotServer key: the TLS name of the resolver (its
+// certificate must match it) and 1 to MaxDoTAddrs IP literals, port 853
+// implied (ADR-051).
+type DoTServerConfig struct {
+	Name  string   `json:"name"`
+	Addrs []string `json:"addrs"`
+}
+
+func (d *DoTServerConfig) clone() *DoTServerConfig {
+	if d == nil {
+		return nil
+	}
+	return &DoTServerConfig{Name: d.Name, Addrs: slices.Clone(d.Addrs)}
+}
+
+func (d *DoTServerConfig) equal(o *DoTServerConfig) bool {
+	if d == nil || o == nil {
+		return d == o
+	}
+	return d.Name == o.Name && slices.Equal(d.Addrs, o.Addrs)
+}
+
+// normalized returns a copy of d with its name in lower case (TLS names
+// are case-insensitive).
+func (d *DoTServerConfig) normalized() *DoTServerConfig {
+	n := d.clone()
+	if n != nil {
+		n.Name = strings.ToLower(n.Name)
+	}
+	return n
 }
 
 // DefaultConfig returns the configuration used when configJSON is empty.
@@ -96,16 +159,26 @@ func DefaultConfig() Config {
 		MTU:                  DefaultMTU,
 		LogLevel:             DefaultLogLevel,
 		BatchIntervalMs:      DefaultBatchIntervalMs,
+		DNSUpstream:          DefaultDNSUpstream,
+		DNSFallback:          DefaultDNSFallback,
 		FlowUpdateIntervalMs: DefaultFlowUpdateIntervalMs,
 	}
 }
 
-// Equal reports whether c and o hold the same values (Config has a slice,
+// Equal reports whether c and o hold the same values (Config has slices,
 // so it is not comparable with ==). A nil and an empty DNSServers are equal.
 func (c Config) Equal(o Config) bool {
 	return c.MTU == o.MTU && c.LogLevel == o.LogLevel && c.BatchIntervalMs == o.BatchIntervalMs &&
 		c.FakeDNS == o.FakeDNS && slices.Equal(c.DNSServers, o.DNSServers) &&
+		c.DNSUpstream == o.DNSUpstream && c.DoTServer.equal(o.DoTServer) && c.DNSFallback == o.DNSFallback &&
 		c.FlowUpdateIntervalMs == o.FlowUpdateIntervalMs
+}
+
+// clone returns a deep copy of c.
+func (c Config) clone() Config {
+	c.DNSServers = slices.Clone(c.DNSServers)
+	c.DoTServer = c.DoTServer.clone()
+	return c
 }
 
 // ParseConfig decodes and validates configJSON. Missing keys take their
@@ -125,6 +198,7 @@ func ParseConfig(configJSON string) (Config, error) {
 		return Config{}, fmt.Errorf("%w: %s", ErrInvalidConfig, describeJSONError(err))
 	}
 	cfg.LogLevel = strings.ToLower(strings.TrimSpace(cfg.LogLevel))
+	cfg.DoTServer = cfg.DoTServer.normalized()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -134,15 +208,17 @@ func ParseConfig(configJSON string) (Config, error) {
 // configUpdate holds the keys accepted by UpdateConfig. A missing key, or
 // a key set to null, keeps the current value.
 type configUpdate struct {
-	DNSServers           *[]string `json:"dnsServers"`
-	FlowUpdateIntervalMs *int      `json:"flowUpdateIntervalMs"`
+	DNSServers           *[]string        `json:"dnsServers"`
+	DNSUpstream          *string          `json:"dnsUpstream"`
+	DoTServer            *DoTServerConfig `json:"dotServer"`
+	DNSFallback          *string          `json:"dnsFallback"`
+	FlowUpdateIntervalMs *int             `json:"flowUpdateIntervalMs"`
 }
 
 // ApplyUpdate decodes configJSON as an UpdateConfig request and returns c
-// with the accepted keys (dnsServers, flowUpdateIntervalMs) applied; other
-// keys are ignored. On any error c is returned unchanged with an error
-// wrapping ErrInvalidConfig. dnsUpstream, dotServer and dnsFallback are
-// accepted from M1-P5c; until then they are ignored like unknown keys.
+// with the accepted keys (dnsServers, dnsUpstream, dotServer, dnsFallback,
+// flowUpdateIntervalMs) applied; other keys are ignored. On any error c is
+// returned unchanged with an error wrapping ErrInvalidConfig.
 func (c Config) ApplyUpdate(configJSON string) (Config, error) {
 	if len(configJSON) > maxConfigBytes {
 		return c, fmt.Errorf("%w: larger than %d bytes", ErrInvalidConfig, maxConfigBytes)
@@ -154,9 +230,18 @@ func (c Config) ApplyUpdate(configJSON string) (Config, error) {
 	if err := json.Unmarshal([]byte(configJSON), &u); err != nil {
 		return c, fmt.Errorf("%w: %s", ErrInvalidConfig, describeJSONError(err))
 	}
-	next := c
+	next := c.clone()
 	if u.DNSServers != nil {
 		next.DNSServers = slices.Clone(*u.DNSServers)
+	}
+	if u.DNSUpstream != nil {
+		next.DNSUpstream = *u.DNSUpstream
+	}
+	if u.DoTServer != nil {
+		next.DoTServer = u.DoTServer.normalized()
+	}
+	if u.DNSFallback != nil {
+		next.DNSFallback = *u.DNSFallback
 	}
 	if u.FlowUpdateIntervalMs != nil {
 		next.FlowUpdateIntervalMs = *u.FlowUpdateIntervalMs
@@ -205,7 +290,69 @@ func (c Config) Validate() error {
 			return fmt.Errorf("dnsServers[%d]: %w: with fakeDns, entries must not be loopback nor in the TUN subnet of fakeDns", i, ErrInvalidConfig)
 		}
 	}
+	return c.validateDoT(tun)
+}
+
+// validateDoT checks dnsUpstream, dnsFallback and dotServer. The addresses
+// of the DoT resolver follow the rules of dnsServers (ADR-071 point 7: the
+// fake DNS is never among its own upstreams) and are never loopback, even
+// without fakeDns.
+func (c Config) validateDoT(tun netip.Prefix) error {
+	switch c.DNSUpstream {
+	case DNSUpstreamNetwork, DNSUpstreamDoT:
+	default:
+		return fmt.Errorf("%w: dnsUpstream must be network or dot", ErrInvalidConfig)
+	}
+	switch c.DNSFallback {
+	case DNSFallbackNone, DNSFallbackNetwork:
+	default:
+		return fmt.Errorf("%w: dnsFallback must be none or network", ErrInvalidConfig)
+	}
+	if c.DoTServer == nil {
+		if c.DNSUpstream == DNSUpstreamDoT {
+			return fmt.Errorf("%w: dnsUpstream dot requires dotServer", ErrInvalidConfig)
+		}
+		return nil
+	}
+	if !validDoTName(c.DoTServer.Name) {
+		return fmt.Errorf("%w: dotServer.name must be a host name of 1 to %d characters", ErrInvalidConfig, MaxDoTNameLen)
+	}
+	if n := len(c.DoTServer.Addrs); n == 0 || n > MaxDoTAddrs {
+		return fmt.Errorf("%w: dotServer.addrs must hold 1 to %d entries", ErrInvalidConfig, MaxDoTAddrs)
+	}
+	for i, s := range c.DoTServer.Addrs {
+		a, err := ParseDNSServer(s)
+		if err != nil {
+			return fmt.Errorf("dotServer.addrs[%d]: %w", i, err)
+		}
+		if a.Unmap().IsLoopback() || tun.IsValid() && !relayableDNSServer(a, tun) {
+			return fmt.Errorf("dotServer.addrs[%d]: %w: entries must not be loopback nor in the TUN subnet of fakeDns", i, ErrInvalidConfig)
+		}
+	}
 	return nil
+}
+
+// validDoTName reports whether s is a host name usable as a TLS server
+// name: 1 to MaxDoTNameLen characters, dot-separated labels of 1 to 63
+// letters, digits and hyphens (not at either end of a label), no trailing
+// dot, and not an IP literal (the last label is not all digits).
+func validDoTName(s string) bool {
+	if len(s) == 0 || len(s) > MaxDoTNameLen {
+		return false
+	}
+	labels := strings.Split(s, ".")
+	for _, l := range labels {
+		if len(l) == 0 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(l); i++ {
+			c := l[i]
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
 }
 
 // fakeDNSPrefixLen is the prefix of the TUN subnet that holds fakeDns (the
@@ -219,7 +366,7 @@ const fakeDNSPrefixLen = 30
 // VPN, or the relay itself).
 func relayableDNSServer(a netip.Addr, tun netip.Prefix) bool {
 	a = a.Unmap()
-	return !a.IsLoopback() && !a.IsUnspecified() && !tun.Contains(a.WithZone(""))
+	return !a.IsLoopback() && !a.WithZone("").IsUnspecified() && !tun.Contains(a.WithZone(""))
 }
 
 // ParseFakeDNS parses the fakeDns value: a unicast IPv4 literal. Error
@@ -246,10 +393,27 @@ func ParseDNSServer(s string) (netip.Addr, error) {
 	if len(a.Zone()) > maxZoneLen || a.Is4In6() && a.Zone() != "" {
 		return netip.Addr{}, fmt.Errorf("%w: invalid zone in a dnsServers entry", ErrInvalidConfig)
 	}
-	if a.IsUnspecified() || a.IsMulticast() || a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+	// WithZone(""): netip compares the zone in IsUnspecified, so "::%x"
+	// would pass as a unicast address.
+	if a.WithZone("").IsUnspecified() || a.IsMulticast() || a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 		return netip.Addr{}, fmt.Errorf("%w: dnsServers entries must be unicast addresses", ErrInvalidConfig)
 	}
 	return a, nil
+}
+
+// dotServer returns the DoT resolver of a validated Config, nil if none;
+// invalid addresses (impossible after Validate) are skipped.
+func (c Config) dotServer() *dns.DoTServer {
+	if c.DoTServer == nil {
+		return nil
+	}
+	s := &dns.DoTServer{Name: strings.ToLower(c.DoTServer.Name)}
+	for _, a := range c.DoTServer.Addrs {
+		if p, err := ParseDNSServer(a); err == nil {
+			s.Addrs = append(s.Addrs, p.Unmap())
+		}
+	}
+	return s
 }
 
 // dnsServerAddrs returns the parsed DNSServers of a validated Config;

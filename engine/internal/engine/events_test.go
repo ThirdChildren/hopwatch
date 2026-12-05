@@ -5,6 +5,7 @@ package engine
 import (
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -155,6 +156,64 @@ func TestBatcherBackpressure(t *testing.T) {
 	if evs[len(evs)-1]["t"] != "engine_error" {
 		t.Errorf("last event = %v, want the fatal engine_error", evs[len(evs)-1])
 	}
+}
+
+// TestBatcherDNSUpstreamNeverDropped (B-3): with the queue full a
+// dns_upstream event is queued all the same (one beyond the limit), and a
+// later one replaces it while it waits, so the app always gets the last
+// state; with room every change is queued, in order.
+func TestBatcherDNSUpstreamNeverDropped(t *testing.T) {
+	const limit = 4
+	run := func(t *testing.T, emit func(b *batcher), wantPending int, want []string) {
+		t.Helper()
+		s := &gateSink{gate: make(chan struct{}), entered: make(chan struct{}, 1)}
+		b := newBatcher(s, 10*time.Millisecond, quietLog())
+		b.limit = limit
+		b.Emit(update(0, 1))
+		<-s.entered // the goroutine is now blocked in OnEvents with one event
+		emit(b)
+		if got := b.pending(); got != wantPending {
+			t.Errorf("queued %d events, want %d", got, wantPending)
+		}
+		close(s.gate)
+		b.close()
+		var states []string
+		for _, ev := range s.all() {
+			if ev["t"] == "dns_upstream" {
+				st, _ := ev["state"].(string)
+				if e, ok := ev["err"].(string); ok {
+					st += "/" + e
+				}
+				states = append(states, st)
+			}
+		}
+		if !slices.Equal(states, want) {
+			t.Errorf("dns_upstream states %v, want %v", states, want)
+		}
+	}
+	fill := func(b *batcher, n int) {
+		for i := range n {
+			b.Emit(update(uint32(i+1), 1))
+		}
+	}
+	t.Run("full", func(t *testing.T) {
+		run(t, func(b *batcher) {
+			fill(b, limit+1) // the last update is dropped
+			b.emitDNSUpstream("failing", "timeout")
+			b.emitDNSUpstream("failing", "tls_verify")
+			if b.droppedTotal() != 1 {
+				t.Errorf("dropped %d, want the extra update only", b.droppedTotal())
+			}
+		}, limit+1, []string{"failing/tls_verify"})
+	})
+	t.Run("room", func(t *testing.T) {
+		run(t, func(b *batcher) {
+			b.emitDNSUpstream("ok", "")
+			b.emitDNSUpstream("failing", "timeout")
+			fill(b, limit-2)
+			b.emitDNSUpstream("idle", "") // full: replaces failing/timeout
+		}, limit, []string{"ok", "idle"})
+	})
 }
 
 // TestBatcherSlowSinkLosesNothing: a slow sink that does not block forever

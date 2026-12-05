@@ -49,16 +49,33 @@ func startServer(t *testing.T, h dnsfake.Handler) *dnsfake.Server {
 }
 
 // countingDialer counts the dials and refuses protection when deny is set.
+// With gate (set while no dial is in progress) every protection waits
+// for gate to close. A dial to an address of slow (set before the first
+// dial) waits for its channel to close before the socket exists, counted
+// in slowed.
 type countingDialer struct {
-	dials atomic.Int32
-	deny  atomic.Bool
-	m     map[netip.Addr]netip.AddrPort
+	dials  atomic.Int32
+	deny   atomic.Bool
+	m      map[netip.Addr]netip.AddrPort
+	gate   chan struct{}
+	slow   map[netip.Addr]chan struct{}
+	slowed atomic.Int32
 }
 
 func (d *countingDialer) dialer() upstream.Dialer {
 	return netpair.RedirectDialer{
-		Inner: upstream.NewDirect(func(int) bool { d.dials.Add(1); return !d.deny.Load() }),
+		Inner: upstream.NewDirect(func(int) bool {
+			d.dials.Add(1)
+			if d.gate != nil {
+				<-d.gate
+			}
+			return !d.deny.Load()
+		}),
 		Map: func(dst netip.AddrPort) netip.AddrPort {
+			if ch := d.slow[dst.Addr()]; ch != nil {
+				d.slowed.Add(1)
+				<-ch
+			}
 			if to, ok := d.m[dst.Addr()]; ok {
 				return to
 			}

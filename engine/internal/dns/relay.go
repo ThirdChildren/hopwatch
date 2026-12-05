@@ -3,12 +3,14 @@
 // Package dns implements the fake DNS of the engine (ADR-039): the relay
 // that answers the queries sent by the apps (in practice netd) to the fake
 // DNS address announced with addDnsServer, forwarding them unchanged to a
-// resolver through a Forwarder, and the ECH public names collected from
-// the answers (ADR-066). It never opens a socket by itself: the forwarders
-// dial through upstream.Dialer (ADR-028).
+// resolver through a Forwarder (in clear text to the DNS servers of the
+// network, or over DNS over TLS to the configured resolver, ADR-051), and
+// the ECH public names collected from the answers (ADR-066). It never
+// opens a socket by itself: the forwarders dial through upstream.Dialer
+// (ADR-028), and TLS runs with tls.Client on those connections.
 //
 // The IP->name cache, the passive observation and the dns events arrive in
-// M1-P5b, DNS over TLS in M1-P5c.
+// M1-P5b.
 package dns
 
 import (

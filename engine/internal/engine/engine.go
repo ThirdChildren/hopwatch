@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -59,10 +58,13 @@ type Engine struct {
 	events *batcher
 	flows  *flow.Tracker
 	geo    *geo.Registry
-	// dns and dnsFwd serve the fake DNS (ADR-039); nil when fakeDns is
-	// off.
+	// dns serves the fake DNS (ADR-039) through dnsSel, which forwards
+	// in clear text (dnsNet) or over DoT (dot, ADR-051); all nil when
+	// fakeDns is off.
 	dns    *dns.Relay
-	dnsFwd *dns.NetworkForwarder
+	dnsSel *dns.Selector
+	dnsNet *dns.NetworkForwarder
+	dot    *dns.DoTForwarder
 
 	protectReported atomic.Bool
 	stopping        atomic.Bool
@@ -81,6 +83,11 @@ type options struct {
 	geo *geo.Registry
 	// dnsTimeout replaces dns.DefaultServerTimeout.
 	dnsTimeout time.Duration
+	// dotRoots replaces the system trust anchors of the DoT resolver.
+	dotRoots func() *dns.RootStore
+	// dotConnectTimeout, dotQueryTimeout and dotIdleTimeout replace the
+	// DoT defaults.
+	dotConnectTimeout, dotQueryTimeout, dotIdleTimeout time.Duration
 }
 
 // Start takes ownership of tunFd (closing it on every error path), sets up
@@ -145,15 +152,38 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 	var fakeDNS netip.Addr
 	if cfg.FakeDNS != "" {
 		fakeDNS, _ = ParseFakeDNS(cfg.FakeDNS) // validated above
-		e.dnsFwd = dns.NewNetworkForwarder(dialer, opts.dnsTimeout, e.cnt.CountDialError)
-		e.dnsFwd.SetServers(cfg.dnsServerAddrs())
-		e.dns, err = dns.NewRelay(dns.Config{
-			Forwarder: e.dnsFwd,
-			ECHNames:  dns.NewECHNames(0, nil),
-			Logger:    log,
-			OnPanic:   e.onPanic,
+		e.dnsNet = dns.NewNetworkForwarder(dialer, opts.dnsTimeout, e.cnt.CountDialError)
+		// The DoT forwarder shares the dialer: its sockets are protected
+		// like every other one, and it never dials on its own (ADR-047).
+		// The initial resolver is set here, so that the start emits no
+		// dns_upstream event (only changes do).
+		var srv *dns.DoTServer
+		if cfg.DNSUpstream == DNSUpstreamDoT {
+			srv = cfg.dotServer()
+		}
+		e.dot = dns.NewDoTForwarder(dns.DoTOptions{
+			Dialer:         dialer,
+			Server:         srv,
+			Roots:          opts.dotRoots,
+			ConnectTimeout: opts.dotConnectTimeout,
+			QueryTimeout:   opts.dotQueryTimeout,
+			IdleTimeout:    opts.dotIdleTimeout,
+			OnDialError:    e.cnt.CountDialError,
+			OnState:        e.events.emitDNSUpstream,
+			Logger:         log,
 		})
+		e.dnsSel, err = dns.NewSelector(e.dnsNet, e.dot)
+		if err == nil {
+			e.applyDNS(cfg)
+			e.dns, err = dns.NewRelay(dns.Config{
+				Forwarder: e.dnsSel,
+				ECHNames:  dns.NewECHNames(0, nil),
+				Logger:    log,
+				OnPanic:   e.onPanic,
+			})
+		}
 		if err != nil {
+			e.dot.Close()
 			_ = dev.Close()
 			e.flows.Close(flow.ReasonStop)
 			e.events.close()
@@ -176,6 +206,9 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 		},
 	})
 	if err != nil {
+		if e.dot != nil {
+			e.dot.Close()
+		}
 		_ = dev.Close()
 		e.flows.Close(flow.ReasonStop)
 		e.events.close()
@@ -183,8 +216,28 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 	}
 	e.st = st
 	log.Info("engine started", "mtu", cfg.MTU, "flowUpdateIntervalMs", cfg.FlowUpdateIntervalMs,
-		"fakeDns", fakeDNS.IsValid(), "dnsServers", len(cfg.DNSServers))
+		"fakeDns", fakeDNS.IsValid(), "dnsServers", len(cfg.DNSServers),
+		"dnsUpstream", cfg.DNSUpstream, "dnsFallback", cfg.DNSFallback)
 	return e, nil
+}
+
+// applyDNS configures the forwarders of the fake DNS from cfg. Switching
+// to DoT sets the resolver before the mode; switching away from it sets
+// the mode first, then turns the resolver off (closing its connections).
+// A new resolver closes the connections to the previous one.
+func (e *Engine) applyDNS(cfg Config) {
+	if e.dnsSel == nil {
+		return
+	}
+	e.dnsNet.SetServers(cfg.dnsServerAddrs())
+	fallback := cfg.DNSFallback == DNSFallbackNetwork
+	if cfg.DNSUpstream == DNSUpstreamDoT {
+		e.dot.SetServer(cfg.dotServer())
+		e.dnsSel.SetMode(true, fallback)
+		return
+	}
+	e.dnsSel.SetMode(false, fallback)
+	e.dot.SetServer(nil)
 }
 
 // clampUID maps an out-of-range answer of OwnerUID to -1 (unknown).
@@ -263,6 +316,11 @@ func (e *Engine) teardown() {
 	if cerr := e.dev.Close(); cerr != nil && err == nil {
 		err = cerr
 	}
+	// The relay sessions are over: close the DoT connections and wait for
+	// their readers.
+	if e.dot != nil {
+		e.dot.Close()
+	}
 	// Flows whose goroutine did not finish in time are closed here, so
 	// that the app gets a flow_close for every flow_open.
 	e.flows.Close(flow.ReasonStop)
@@ -301,13 +359,20 @@ func (e *Engine) NetworkChanged() {
 	if e.stopping.Load() {
 		return
 	}
+	if e.dot != nil {
+		// Before the new generation: the queries the relay sends again in
+		// it never find a DoT connection opened on the previous network.
+		e.dot.Reset()
+	}
 	e.st.ResetUpstream()
 }
 
 // UpdateConfig applies the keys of configJSON accepted while running
-// (dnsServers, flowUpdateIntervalMs; ApplyUpdate). New dnsServers apply to
-// the next query of the fake DNS. An invalid value leaves the configuration
-// unchanged and returns an error. After a stop it is a no-op returning nil.
+// (dnsServers, dnsUpstream, dotServer, dnsFallback, flowUpdateIntervalMs;
+// ApplyUpdate). New DNS settings apply to the next query of the fake DNS;
+// a change of dnsUpstream or dotServer closes the DoT connections. An
+// invalid value leaves the configuration unchanged and returns an error.
+// After a stop it is a no-op returning nil.
 func (e *Engine) UpdateConfig(configJSON string) error {
 	if e.stopping.Load() {
 		return nil
@@ -320,10 +385,9 @@ func (e *Engine) UpdateConfig(configJSON string) error {
 	}
 	e.cfg = next
 	e.flows.SetUpdateInterval(time.Duration(next.FlowUpdateIntervalMs) * time.Millisecond)
-	if e.dnsFwd != nil {
-		e.dnsFwd.SetServers(next.dnsServerAddrs())
-	}
-	e.log.Info("config updated", "dnsServers", len(next.DNSServers), "flowUpdateIntervalMs", next.FlowUpdateIntervalMs)
+	e.applyDNS(next)
+	e.log.Info("config updated", "dnsServers", len(next.DNSServers), "dnsUpstream", next.DNSUpstream,
+		"dnsFallback", next.DNSFallback, "flowUpdateIntervalMs", next.FlowUpdateIntervalMs)
 	return nil
 }
 
@@ -331,9 +395,7 @@ func (e *Engine) UpdateConfig(configJSON string) error {
 func (e *Engine) Config() Config {
 	e.cfgMu.Lock()
 	defer e.cfgMu.Unlock()
-	c := e.cfg
-	c.DNSServers = slices.Clone(c.DNSServers)
-	return c
+	return e.cfg.clone()
 }
 
 // Stats returns a snapshot of the counters and of the Go runtime.
@@ -367,8 +429,35 @@ func (e *Engine) Stats() Stats {
 		ECHPublicNames:    e.echNames(),
 		UDPFailedDropped:  c.UDPFailedDropped.Load(),
 		UDPNegEntries:     int64(e.st.UDPNegEntries()),
+		DoTState:          e.dotState(),
+		DoTQueries:        e.dotCount((*dns.DoTForwarder).Queries),
+		DoTFailures:       e.dotCount((*dns.DoTForwarder).Failures),
+		DoTHandshakes:     e.dotCount((*dns.DoTForwarder).Handshakes),
+		DNSFallbacks:      e.dnsFallbacks(),
 		Geo:               geoLoaded(e.geo),
 	}
+}
+
+// dotState is off without the fake DNS.
+func (e *Engine) dotState() string {
+	if e.dot == nil {
+		return dns.DoTOff
+	}
+	return e.dot.State()
+}
+
+func (e *Engine) dotCount(f func(*dns.DoTForwarder) int64) int64 {
+	if e.dot == nil {
+		return 0
+	}
+	return f(e.dot)
+}
+
+func (e *Engine) dnsFallbacks() int64 {
+	if e.dnsSel == nil {
+		return 0
+	}
+	return e.dnsSel.Fallbacks()
 }
 
 func (e *Engine) dnsQueries() int64 {
