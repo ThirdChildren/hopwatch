@@ -14,7 +14,10 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -29,12 +32,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.hopwatch.R
+import dev.hopwatch.core.data.erase.EraseSummary
 import dev.hopwatch.ui.theme.HopWatchTheme
 
 /** Collects the state while visible and forwards the actions to [SettingsViewModel]. */
@@ -54,6 +59,9 @@ fun SettingsRoute(
                 onForegroundAppsToggled = viewModel::onForegroundAppsToggled,
                 onOpenUsageAccessSettings = viewModel::onOpenUsageAccessSettings,
                 onInterceptDnsToggled = viewModel::onInterceptDnsToggled,
+                onErase = viewModel::onEraseClicked,
+                onEraseConfirmed = viewModel::onEraseConfirmed,
+                onEraseDismissed = viewModel::onEraseDismissed,
             ),
         modifier = modifier,
     )
@@ -65,6 +73,9 @@ data class SettingsActions(
     val onForegroundAppsToggled: (Boolean) -> Unit = {},
     val onOpenUsageAccessSettings: () -> Unit = {},
     val onInterceptDnsToggled: (Boolean) -> Unit = {},
+    val onErase: () -> Unit = {},
+    val onEraseConfirmed: () -> Unit = {},
+    val onEraseDismissed: () -> Unit = {},
 )
 
 @Composable
@@ -96,8 +107,10 @@ fun SettingsScreen(
                 InterceptDnsCard(enabled = state.interceptDns, onToggled = actions.onInterceptDnsToggled)
             }
             StorageCard(size = state.databaseSize)
+            EraseCard(state = state, onErase = actions.onErase)
         }
     }
+    state.eraseConfirm?.let { EraseDialog(summary = it, actions = actions) }
 }
 
 @Composable
@@ -226,6 +239,80 @@ private fun StorageCard(size: String?) {
         Text(text = stringResource(R.string.settings_storage_text), style = MaterialTheme.typography.bodyMedium)
     }
 }
+
+/** "Delete all data" (finding 42): only with the VPN off, after a confirmation that lists what goes. */
+@Composable
+private fun EraseCard(
+    state: SettingsUiState,
+    onErase: () -> Unit,
+) {
+    SectionCard(title = R.string.settings_erase_title) {
+        Text(text = stringResource(R.string.settings_erase_text), style = MaterialTheme.typography.bodyMedium)
+        if (state.vpnActive) {
+            Text(text = stringResource(R.string.settings_erase_vpn_on), style = MaterialTheme.typography.bodyMedium)
+        }
+        if (state.erasing) {
+            val busy = stringResource(R.string.settings_erase_running)
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().semantics { contentDescription = busy })
+        }
+        state.eraseOutcome?.let { outcome ->
+            Text(text = stringResource(outcome.text()), style = MaterialTheme.typography.bodyMedium)
+        }
+        OutlinedButton(
+            onClick = onErase,
+            enabled = !state.vpnActive && !state.erasing && !state.loading,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        ) {
+            Text(text = stringResource(R.string.settings_erase_button))
+        }
+    }
+}
+
+@Composable
+private fun EraseDialog(
+    summary: EraseSummary,
+    actions: SettingsActions,
+) {
+    AlertDialog(
+        onDismissRequest = actions.onEraseDismissed,
+        title = { Text(text = stringResource(R.string.settings_erase_dialog_title)) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(text = stringResource(R.string.settings_erase_dialog_text))
+                if (summary.recordingActive) Text(text = stringResource(R.string.settings_erase_dialog_recording))
+                if (summary.snapshots > 0) {
+                    val n = summary.snapshots.toInt()
+                    Text(text = pluralStringResource(R.plurals.settings_erase_dialog_snapshots, n, n))
+                }
+                Text(text = stringResource(R.string.settings_erase_dialog_kept))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = actions.onEraseConfirmed) {
+                Text(
+                    text = stringResource(R.string.settings_erase_dialog_confirm),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = actions.onEraseDismissed) {
+                Text(text = stringResource(R.string.settings_erase_dialog_cancel))
+            }
+        },
+    )
+}
+
+private fun SettingsUiState.EraseOutcome.text(): Int =
+    when (this) {
+        SettingsUiState.EraseOutcome.DONE -> R.string.settings_erase_done
+        SettingsUiState.EraseOutcome.DONE_NOT_COMPACTED -> R.string.settings_erase_done_not_compacted
+        SettingsUiState.EraseOutcome.VPN_ACTIVE -> R.string.settings_erase_vpn_active
+        SettingsUiState.EraseOutcome.FAILED -> R.string.settings_erase_failed
+    }
 
 @Preview(showBackground = true)
 @Composable

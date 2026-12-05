@@ -78,6 +78,9 @@ class SessionTracker(
         return id
     }
 
+    /** A run started and not ended: the VPN is on (or its events are still coming). */
+    fun hasLiveRuns(): Boolean = live.isNotEmpty()
+
     /** Callable from any thread. REVOKE wins over FATAL (the TUN dies when the VPN is taken away), FATAL over STOP. */
     fun noteEndReason(
         runId: Long,

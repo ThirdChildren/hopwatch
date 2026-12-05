@@ -6,8 +6,10 @@ import kotlinx.coroutines.CancellationException
 
 /**
  * Retention of the raw capture (ADR-044 point 4, ADR-075; docs/DATA_MODEL.md
- * "Retention"): flows and DNS queries older than [days] go, never those after
- * the start of a reference recording in progress; ECH public names not seen
+ * "Retention"): flows and DNS queries older than [days] go, never those of
+ * the period of a reference recording in progress ([RecordingWindow], from
+ * its start to its planned end: a recording never created does not stop the
+ * retention after its end); ECH public names not seen
  * for min([days], 30) days go even during a recording (they are not part of
  * the snapshot). Sessions, apps, versions and snapshots stay.
  */
@@ -31,15 +33,11 @@ object RetentionPolicy {
 
     fun coerceDays(days: Int): Int = days.coerceIn(MIN_DAYS, MAX_DAYS)
 
-    /** Flows and DNS queries before this instant are deleted. */
+    /** Flows and DNS queries before this instant are deleted (except those in a [RecordingWindow]). */
     fun captureCutoff(
         nowTs: Long,
         days: Int,
-        activeRecordingStart: Long?,
-    ): Long {
-        val byAge = nowTs - coerceDays(days) * DAY_MS
-        return if (activeRecordingStart == null) byAge else minOf(byAge, activeRecordingStart)
-    }
+    ): Long = nowTs - coerceDays(days) * DAY_MS
 
     /** ECH public names last seen before this instant are deleted (and never passed to the engine). */
     fun echCutoff(
@@ -54,6 +52,12 @@ object RetentionPolicy {
     ): Boolean = lastRunTs == null || nowTs - lastRunTs >= INTERVAL_MS || nowTs < lastRunTs
 }
 
+/** The period of the reference recording in progress, [fromTs, toTs): the retention keeps it. */
+data class RecordingWindow(
+    val fromTs: Long,
+    val toTs: Long,
+)
+
 /** The deletions of one retention run (`dumpsys`). */
 data class RetentionResult(
     val flows: Long,
@@ -63,15 +67,18 @@ data class RetentionResult(
 
 /** Database side of [Retention]; every call is one short transaction. */
 interface RetentionStore {
-    suspend fun activeRecordingStart(): Long?
+    suspend fun activeRecording(): RecordingWindow?
 
+    /** Closed flows started before [cutoff] and outside [keep]. */
     suspend fun deleteFlowsBefore(
         cutoff: Long,
+        keep: RecordingWindow?,
         limit: Int,
     ): Int
 
     suspend fun deleteDnsQueriesBefore(
         cutoff: Long,
+        keep: RecordingWindow?,
         limit: Int,
     ): Int
 
@@ -83,17 +90,23 @@ class RoomRetentionStore(
 ) : RetentionStore {
     private val dao = db.retentionDao()
 
-    override suspend fun activeRecordingStart(): Long? = dao.activeRecordingStart()
+    override suspend fun activeRecording(): RecordingWindow? {
+        val row = dao.activeRecordingWindow()
+        val from = row.fromTs ?: return null
+        return RecordingWindow(from, row.toTs ?: Long.MAX_VALUE)
+    }
 
     override suspend fun deleteFlowsBefore(
         cutoff: Long,
+        keep: RecordingWindow?,
         limit: Int,
-    ): Int = dao.deleteFlowsBefore(cutoff, limit)
+    ): Int = dao.deleteFlowsBefore(cutoff, keep?.fromTs ?: Long.MAX_VALUE, keep?.toTs ?: Long.MAX_VALUE, limit)
 
     override suspend fun deleteDnsQueriesBefore(
         cutoff: Long,
+        keep: RecordingWindow?,
         limit: Int,
-    ): Int = dao.deleteDnsQueriesBefore(cutoff, limit)
+    ): Int = dao.deleteDnsQueriesBefore(cutoff, keep?.fromTs ?: Long.MAX_VALUE, keep?.toTs ?: Long.MAX_VALUE, limit)
 
     override suspend fun deleteEchPublicNamesBefore(cutoff: Long): Int = dao.deleteEchPublicNamesBefore(cutoff)
 }
@@ -143,11 +156,12 @@ class Retention(
     ): RetentionResult? =
         try {
             val days = days()
-            var recordingStart: Long? = null
-            step { recordingStart = store.activeRecordingStart() }
-            val cutoff = RetentionPolicy.captureCutoff(nowTs, days, recordingStart)
-            val flows = deleteInBlocks(step) { store.deleteFlowsBefore(cutoff, blockRows) }
-            val queries = deleteInBlocks(step) { store.deleteDnsQueriesBefore(cutoff, blockRows) }
+            var recording: RecordingWindow? = null
+            step { recording = store.activeRecording() }
+            val keep = recording
+            val cutoff = RetentionPolicy.captureCutoff(nowTs, days)
+            val flows = deleteInBlocks(step) { store.deleteFlowsBefore(cutoff, keep, blockRows) }
+            val queries = deleteInBlocks(step) { store.deleteDnsQueriesBefore(cutoff, keep, blockRows) }
             var names = 0
             step { names = store.deleteEchPublicNamesBefore(RetentionPolicy.echCutoff(nowTs, days)) }
             RetentionResult(flows, queries, names.toLong()).also {

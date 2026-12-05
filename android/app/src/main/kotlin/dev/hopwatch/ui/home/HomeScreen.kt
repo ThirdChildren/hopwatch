@@ -49,6 +49,7 @@ fun HomeRoute(
     onOpenSettings: () -> Unit,
     onOpenConnections: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSnapshot: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     HomeScreen(
@@ -63,6 +64,7 @@ fun HomeRoute(
                 onOpenAbout = onOpenAbout,
                 onOpenSettings = onOpenSettings,
                 onOpenConnections = onOpenConnections,
+                onOpenSnapshot = onOpenSnapshot,
             ),
         modifier = modifier,
     )
@@ -78,6 +80,7 @@ data class HomeActions(
     val onOpenAbout: () -> Unit = {},
     val onOpenSettings: () -> Unit = {},
     val onOpenConnections: () -> Unit = {},
+    val onOpenSnapshot: () -> Unit = {},
 )
 
 @Composable
@@ -112,6 +115,9 @@ fun HomeScreen(
             }
             EngineCard(status = state.engine)
             LimitsCard()
+            TextButton(onClick = actions.onOpenSnapshot) {
+                Text(text = stringResource(R.string.home_snapshot))
+            }
             TextButton(onClick = actions.onOpenSettings) {
                 Text(text = stringResource(R.string.home_settings))
             }

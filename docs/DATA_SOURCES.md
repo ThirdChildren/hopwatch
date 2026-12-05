@@ -87,7 +87,7 @@ Dal piano `docs/plans/M1.md` §3; diventano righe della tabella sotto quando ent
 | KSP (`com.google.devtools.ksp`) | 2.3.14 | Apache-2.0 | solo build | P0b |
 | `androidx.paging:paging-common`, `paging-compose`, `paging-testing` (test); **non** `paging-runtime` (porta RecyclerView e LiveData, ADR-057) | 3.5.3 (dichiarati in P0b) | Apache-2.0 | runtime (feature, nell'APK da P9a) e test | P0b |
 | `golang.org/x/net/dns/dnsmessage` (linkato da P5a; il modulo prima non era nel `go.sum`) | v0.63.0 (tag del 2026-11-17, commit `e573c118f8a9`) | BSD-3 | runtime (`.so`) | P5a ✅ |
-| Public Suffix List (`public_suffix_list.dat`, commit fissato di `publicsuffix/list`) | commit fissato in P10a | MPL-2.0 (file separato, compatibile con GPL-3.0) | risorsa di `:core:model` | P10a |
+| Public Suffix List (`public_suffix_list.dat`, Mozilla, sezioni ICANN e PRIVATE, intestazione MPL conservata) | commit `6337af6d6145cc2cc6fb0c4b85bd51c56ce552fd` di `publicsuffix/list` (2026-12-05), SHA-256 `2cdbffb9b19f1839aee821fda8762d00aae96184158ccbc0609bb73a4efdf531`, 349 575 byte; da `https://raw.githubusercontent.com/publicsuffix/list/<commit>/public_suffix_list.dat`, aggiornamento manuale con il confronto dello SHA-256 | MPL-2.0 (file separato, compatibile con GPL-3.0) | risorsa di `:core:model` (`core/model/src/main/resources/publicsuffix/`), raggruppamento per eTLD+1 degli snapshot; da citare in "Informazioni" | P10a |
 
 Nessun componente nuovo per il DoT (ADR-051): `crypto/tls` e `crypto/x509` sono della libreria standard di Go.
 

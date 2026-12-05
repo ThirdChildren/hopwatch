@@ -164,6 +164,12 @@ class ForegroundApps(
         recheck.set(true)
     }
 
+    /** Forgets the activity history kept in memory ("Delete all data"); writer only. */
+    fun forget() {
+        timeline.clear()
+        lastQueryTs = null
+    }
+
     private fun off(): Boolean {
         if (lastQueryTs != null) {
             timeline.clear()

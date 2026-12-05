@@ -14,6 +14,7 @@ import dev.hopwatch.core.data.db.dao.EchPublicNameDao
 import dev.hopwatch.core.data.db.dao.FlowDao
 import dev.hopwatch.core.data.db.dao.RetentionDao
 import dev.hopwatch.core.data.db.dao.SessionDao
+import dev.hopwatch.core.data.db.dao.SnapshotDao
 import dev.hopwatch.core.data.db.entities.AppEntity
 import dev.hopwatch.core.data.db.entities.AppVersionEntity
 import dev.hopwatch.core.data.db.entities.DnsQueryEntity
@@ -55,6 +56,8 @@ abstract class HopDatabase : RoomDatabase() {
     abstract fun echPublicNameDao(): EchPublicNameDao
 
     abstract fun retentionDao(): RetentionDao
+
+    abstract fun snapshotDao(): SnapshotDao
 
     companion object {
         const val VERSION: Int = 1

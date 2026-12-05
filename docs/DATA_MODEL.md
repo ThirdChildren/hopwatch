@@ -121,15 +121,17 @@ Upsert nella transazione del flush (insert IGNORE, poi `firstSeen = MIN`, `lastS
 | userId | INT | profilo |
 | json | TEXT? | snapshot `hopwatch-snapshot-v1` (scheda 11), `null` durante la registrazione |
 
+Uso (P10a, schema invariato): `status` `recording` (con `json` null), `complete` o `imported`; per una registrazione `toTs` è la fine prevista; `createdTs` alla creazione o all'import; `json` è lo snapshot canonico. Il JSON può superare il `CursorWindow` del driver Android (~2 MB per riga, verificato con 13,8 MB sull'emulatore): si legge sempre a pezzi con `substr(json, start, 262144)` dentro una transazione di lettura (`SnapshotDao.info` + `jsonChunk`), mai con un `SELECT json` intero nel codice dell'app. Alla creazione e all'import uno snapshot non reimportabile (oltre 20 MiB o oltre il limite dei token) non si salva (ADR-085). La creazione scrive in `flows.cc/asn/asOrg` i valori di `LookupGeo` per i flussi pubblici del periodo che ne erano privi, sotto il lock dell'ingestor, in modo idempotente (`COALESCE`; `asOrg` solo se coerente con l'`asn`). SharedPreferences `snapshot_state`: id della registrazione già notificata.
+
 ### Crescita stimata
 Riga di `flows` ≈ 200 B più i 7 indici ≈ 400 B; `dns_queries` ≈ 230 B con gli indici. In 7 giorni: 6–17 MB per il telefono pulito, ≈ 35 MB con uso intenso; allarme (UI e `dumpsys`) a 200 MB. La misura vera è in P12 di M1. Il file SQLite non si riduce dopo le cancellazioni (niente `auto_vacuum` in M1).
 
 ## Retention (M1, ADR-044)
 - `flows` e `dns_queries`: 30 giorni di default, configurabili 7–365.
 - Job nel writer dell'ingestor (ADR-078): all'avvio del processo (dopo il recupero delle sessioni, anche con la VPN spenta), a ogni inizio di sessione, a un flush se sono passate 24 h dall'ultima esecuzione **riuscita** (o se l'orologio è tornato indietro) e subito quando l'utente cambia i giorni; se una run è in corso ne segue un'altra con i giorni riletti; dopo un errore si ritenta non prima di 1 h. Blocchi di 5000 righe, ciascuno con il lock dell'ingestor; solo flussi chiusi (`endTs` non null). Nessun WorkManager né timer.
-- `cutoff = min(now − giorni, inizio della registrazione di riferimento attiva)`: durante una registrazione non si cancella nulla del periodo.
+- `cutoff = now − giorni`; durante una registrazione di riferimento attiva non si cancellano i flussi con `startTs` e le query DNS con `ts` in `[MIN(fromTs), MAX(toTs))` delle registrazioni `recording` (ADR-084): `startTs < :cutoff AND (startTs < :keepFrom OR startTs >= :keepTo)`. Una registrazione mai creata non blocca la retention dopo la sua fine prevista.
 - `ech_public_names`: righe con `lastSeen` più vecchio di min(giorni di retention, 30) cancellate dallo stesso job (ADR-075), anche durante una registrazione di riferimento.
-- `sessions`, `apps`, `app_versions`, `reference_snapshots`: non toccate dalla retention (le elimina l'utente; l'azione "Elimina tutti i dati" è un punto aperto, `docs/plans/M1.md` §13); il testo della retention nelle Impostazioni lo dice.
+- `sessions`, `apps`, `app_versions`, `reference_snapshots`: non toccate dalla retention; le elimina l'utente con "Elimina tutti i dati" (Impostazioni, P10a, ADR-078 aggiornamento del 2026-12-05), a cui rimanda il testo della retention. L'azione, solo con la VPN ferma e sotto il lock dell'ingestor (rifiutata se una run è viva), svuota `flows`, `dns_queries`, `sessions`, `apps`, `app_versions`, `ech_public_names`, `reference_snapshots` e `sqlite_sequence` (gli id ripartono da 1) in una transazione, poi `wal_checkpoint(TRUNCATE)`, `VACUUM` e di nuovo un checkpoint; azzera `snapshot_state` e dimentica la cronologia in memoria delle app in primo piano. Le impostazioni restano. Il file SQLite si riduce solo con questa azione, non con la retention.
 
 ## Tabelle previste nelle milestone successive
 Non esistono nella versione 1: arrivano ciascuna con una versione nuova dello schema e una migrazione.

@@ -2,11 +2,19 @@
 package dev.hopwatch
 
 import android.app.Application
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Process
+import android.text.format.Formatter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.hopwatch.core.data.apps.AndroidPackageSource
 import dev.hopwatch.core.data.apps.AppResolver
 import dev.hopwatch.core.data.context.AndroidUsageEventSource
@@ -14,6 +22,7 @@ import dev.hopwatch.core.data.context.ForegroundApps
 import dev.hopwatch.core.data.context.ScreenState
 import dev.hopwatch.core.data.db.HopDatabase
 import dev.hopwatch.core.data.ech.EchFronts
+import dev.hopwatch.core.data.erase.DataEraser
 import dev.hopwatch.core.data.ingest.EventIngestor
 import dev.hopwatch.core.data.ingest.RoomIngestStore
 import dev.hopwatch.core.data.repo.AppIcons
@@ -21,10 +30,31 @@ import dev.hopwatch.core.data.repo.FlowRepository
 import dev.hopwatch.core.data.retention.Retention
 import dev.hopwatch.core.data.retention.RoomRetentionStore
 import dev.hopwatch.core.data.settings.Settings
+import dev.hopwatch.core.data.settings.SharedPreferencesStore
+import dev.hopwatch.core.data.snapshot.EngineGeoLookup
+import dev.hopwatch.core.data.snapshot.RecordingDueWatcher
+import dev.hopwatch.core.data.snapshot.SnapshotAggregator
+import dev.hopwatch.core.data.snapshot.SnapshotMeta
+import dev.hopwatch.core.data.snapshot.SnapshotRepository
 import dev.hopwatch.core.engine.EngineClient
+import dev.hopwatch.core.engine.EngineState
+import dev.hopwatch.core.engine.EngineStats
+import dev.hopwatch.core.engine.GeoDbStatus
 import dev.hopwatch.core.engine.GomobileEngineBinding
+import dev.hopwatch.core.model.Uids
+import dev.hopwatch.core.model.snapshot.SnapshotOs
+import dev.hopwatch.core.model.snapshot.SnapshotProducer
+import dev.hopwatch.feature.snapshot.ContentResolverDocumentIo
+import dev.hopwatch.feature.snapshot.DurationOption
+import dev.hopwatch.feature.snapshot.RepositorySnapshotStore
+import dev.hopwatch.feature.snapshot.SnapshotEnvironment
+import dev.hopwatch.feature.snapshot.SnapshotNotifications
+import dev.hopwatch.feature.snapshot.SnapshotViewModel
+import dev.hopwatch.ui.settings.isActive
 import dev.hopwatch.vpn.VpnNotifications
+import dev.hopwatch.vpn.VpnState
 import dev.hopwatch.vpn.VpnStateHolder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,6 +112,27 @@ class AppGraph(
     val retention: Retention =
         Retention(RoomRetentionStore(database), days = { settings.current().retentionDays })
 
+    /** The one notification at the end of a reference recording (card 11), checked at the flush. */
+    private val snapshotNotifications: SnapshotNotifications =
+        SnapshotNotifications(application, R.drawable.ic_stat_hopwatch) {
+            PendingIntent.getActivity(
+                application,
+                REQUEST_OPEN_SNAPSHOT,
+                Intent(application, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        }
+    private val recordingDue: RecordingDueWatcher =
+        RecordingDueWatcher(
+            storeProvider = {
+                SharedPreferencesStore(
+                    application.getSharedPreferences(RecordingDueWatcher.FILE_NAME, Context.MODE_PRIVATE),
+                )
+            },
+            notify = snapshotNotifications::showRecordingFinished,
+            cancel = snapshotNotifications::cancel,
+        )
+
     /** Writes the engine events to Room (ADR-044); replaces the counters of P7a. */
     val ingestor: EventIngestor =
         EventIngestor(
@@ -93,6 +144,7 @@ class AppGraph(
             apps = appResolver,
             foreground = foregroundApps,
             retention = retention,
+            afterFlush = { recordingDue.onFlush(it) },
         )
     val flowRepository: FlowRepository = FlowRepository(database)
 
@@ -117,12 +169,51 @@ class AppGraph(
 
     val engineClient: EngineClient = EngineClient(GomobileEngineBinding, appScope, ingestor)
     val vpnState: VpnStateHolder = VpnStateHolder()
+
+    /** Flows without geo are completed with LookupGeo when a snapshot is created (finding 22). */
+    private val geoLookup: EngineGeoLookup =
+        EngineGeoLookup(lookupJson = { engineClient.lookupGeo(it) }, status = { geoStatus() })
+
+    /** Reference recordings and snapshots (card 11); writes under the ingestor's lock. */
+    val snapshotRepository: SnapshotRepository =
+        SnapshotRepository(
+            db = database,
+            aggregator = SnapshotAggregator(database, geoLookup, exclusive = { ingestor.exclusive(it) }),
+            meta = ::snapshotMeta,
+            userId = Process.myUid() / Uids.PER_USER_RANGE,
+            // "Create now" after 24 h; a few minutes only in debug builds, to try the flow (P10a).
+            minRecordingMs = if (debuggable) DEBUG_MIN_RECORDING_MS else SnapshotRepository.MIN_RECORDING_MS,
+            exclusive = { ingestor.exclusive(it) },
+            due = recordingDue,
+        )
+
+    /** "Delete all data" (finding 42): only with the VPN off, under the ingestor's lock. */
+    val dataEraser: DataEraser =
+        DataEraser(
+            db = database,
+            vpnActive = { engineClient.state.value is EngineState.Running || vpnState.state.value.isActive() },
+            runWhenIdle = { ingestor.whenIdle(it) },
+            afterErase = {
+                recordingDue.reset()
+                snapshotRepository.refreshDue()
+            },
+        )
     val notifications: VpnNotifications = VpnNotifications(application)
 
     init {
         // Sessions left open by a process that died with the VPN on end as `lost`; then
         // the retention runs (on the ingestor's writer), also with the VPN off.
         appScope.launch { ingestor.processStarted() }
+        // The recording in progress, if any, for the end-of-period notification.
+        appScope.launch(Dispatchers.IO) {
+            try {
+                snapshotRepository.refreshDue()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // No notification this time; the screen still shows the end of the period.
+            }
+        }
         // A list opened right after the screen turns on shows the last seconds (finding 40).
         screenState.addListener { on -> if (on) ingestor.onScreenOn() }
     }
@@ -133,9 +224,100 @@ class AppGraph(
         return listOf(main, File(main.path + "-wal"), File(main.path + "-shm")).sumOf { it.length() }
     }
 
+    /** The Reference screen (`:feature:snapshot`), wired by hand (ADR-049). */
+    fun snapshotViewModelFactory(): ViewModelProvider.Factory =
+        viewModelFactory {
+            initializer {
+                SnapshotViewModel(
+                    store = RepositorySnapshotStore(snapshotRepository, flush = ingestor::flush),
+                    documents = ContentResolverDocumentIo(application.contentResolver),
+                    environment =
+                        SnapshotEnvironment(
+                            debugBuild = debuggable,
+                            durationOptions =
+                                buildList {
+                                    if (debuggable) add(DurationOption(minutes = DEBUG_RECORDING_MINUTES))
+                                    for (days in RECORDING_DAYS) add(DurationOption(days = days))
+                                },
+                            defaultDuration = DurationOption(days = SnapshotRepository.RECOMMENDED_DAYS),
+                            freeBytes = { application.filesDir.usableSpace },
+                            databaseBytes = ::databaseBytes,
+                            usageAccessEnabled = { settings.current().foregroundAppsEnabled },
+                            retentionDays = { settings.current().retentionDays },
+                            vpnActive = { vpnState.state.value is VpnState.On },
+                        ),
+                    formatBytes = { Formatter.formatShortFileSize(application, it) },
+                )
+            }
+        }
+
+    /** GeoIP databases loaded in the engine (`Stats().geo`, filled also when stopped). Blocking. */
+    private fun geoStatus(): GeoDbStatus? =
+        try {
+            EngineStats.parseOrNull(GomobileEngineBinding.stats())?.geo
+        } catch (_: Exception) {
+            null
+        } catch (_: LinkageError) {
+            null
+        }
+
+    /** Who made the snapshot: no device identifier, no model, no network (card 11). */
+    private fun snapshotMeta(
+        name: String,
+        createdTs: Long,
+    ): SnapshotMeta =
+        SnapshotMeta(
+            name = name,
+            createdTs = createdTs,
+            os = snapshotOs(isGrapheneOs()),
+            // GeoIP release months arrive with the database loading of P7b.
+            producer = SnapshotProducer(app = appVersionName(), engine = engineVersion().ifEmpty { null }),
+            userId = Process.myUid() / Uids.PER_USER_RANGE,
+        )
+
+    /**
+     * The build number only on GrapheneOS, where it is the public release
+     * (`2026111801`); on other ROMs `INCREMENTAL` can be specific to a device
+     * build, so it stays out.
+     */
+    private fun snapshotOs(grapheneOs: Boolean): SnapshotOs =
+        SnapshotOs(
+            name = if (grapheneOs) "GrapheneOS" else "Android",
+            release = Build.VERSION.RELEASE,
+            sdk = Build.VERSION.SDK_INT,
+            build = if (grapheneOs) Build.VERSION.INCREMENTAL else null,
+            securityPatch = Build.VERSION.SECURITY_PATCH,
+        )
+
+    /**
+     * No public API names the OS: GrapheneOS is recognised by its system
+     * app store (`app.grapheneos.apps`), installed as a system app.
+     */
+    private fun isGrapheneOs(): Boolean =
+        try {
+            val info =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    application.packageManager.getApplicationInfo(
+                        GRAPHENEOS_APPS,
+                        PackageManager.ApplicationInfoFlags.of(0),
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    application.packageManager.getApplicationInfo(GRAPHENEOS_APPS, 0)
+                }
+            info.flags and ApplicationInfo.FLAG_SYSTEM != 0
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+
     private companion object {
         /** Size of the app icons in the lists. */
         const val APP_ICON_DP = 40
+        const val REQUEST_OPEN_SNAPSHOT = 10
+        const val DEBUG_MIN_RECORDING_MS = 2L * 60 * 1000
+        const val DEBUG_RECORDING_MINUTES = 5
+        val RECORDING_DAYS = listOf(1, 3, 7, 14)
+        const val GRAPHENEOS_APPS = "app.grapheneos.apps"
     }
 
     // Called on the ingestor's writer, when the engine is already loaded.

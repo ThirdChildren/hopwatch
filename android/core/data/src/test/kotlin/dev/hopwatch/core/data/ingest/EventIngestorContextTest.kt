@@ -12,6 +12,7 @@ import dev.hopwatch.core.data.context.ScreenTimeline
 import dev.hopwatch.core.data.context.UsageEventSource
 import dev.hopwatch.core.data.db.HopDatabase
 import dev.hopwatch.core.data.db.entities.FlowEntity
+import dev.hopwatch.core.data.retention.RecordingWindow
 import dev.hopwatch.core.data.retention.Retention
 import dev.hopwatch.core.data.retention.RetentionPolicy
 import dev.hopwatch.core.data.retention.RetentionPolicy.DAY_MS
@@ -104,11 +105,12 @@ class EventIngestorContextTest {
 
         override suspend fun deleteFlowsBefore(
             cutoff: Long,
+            keep: RecordingWindow?,
             limit: Int,
         ): Int {
             log += "delete"
             gate.receive()
-            return delegate.deleteFlowsBefore(cutoff, limit).also { log += "deleted $it" }
+            return delegate.deleteFlowsBefore(cutoff, keep, limit).also { log += "deleted $it" }
         }
     }
 

@@ -51,6 +51,7 @@ internal object IpClass {
 
     private fun isPublicV4(a: IntArray): Boolean {
         val (b0, b1, b2) = Triple(a[0], a[1], a[2])
+        // 192.88.99.0/24: 6to4 relay anycast (RFC 7526), not one host and no meaningful geo.
         return when {
             b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 224 -> false
             b0 == 100 && b1 in 64..127 -> false
@@ -58,6 +59,7 @@ internal object IpClass {
             b0 == 172 && b1 in 16..31 -> false
             b0 == 192 && b1 == 168 -> false
             b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2) -> false
+            b0 == 192 && b1 == 88 && b2 == 99 -> false
             b0 == 198 && (b1 == 18 || b1 == 19) -> false
             b0 == 198 && b1 == 51 && b2 == 100 -> false
             b0 == 203 && b1 == 0 && b2 == 113 -> false

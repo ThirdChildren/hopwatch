@@ -105,7 +105,7 @@
     <string name="settings_title">Impostazioni</string>
     <string name="settings_back">Indietro</string>
     <string name="settings_retention_title">Conservazione dei dati</string>
-    <string name="settings_retention_text">Per quanti giorni HopWatch tiene le connessioni e le query DNS registrate. Le più vecchie vengono cancellate all\'apertura dell\'app, all\'avvio della VPN, una volta al giorno mentre è attiva e quando cambi questo valore, ma mai quelle successive all\'inizio di una registrazione di riferimento in corso. L\'elenco delle app viste, delle loro versioni e dei periodi di attività della VPN resta finché non lo elimini. Tutto resta solo in questo telefono.</string>
+    <string name="settings_retention_text">Per quanti giorni HopWatch tiene le connessioni e le query DNS registrate. Le più vecchie vengono cancellate all\'apertura dell\'app, all\'avvio della VPN, una volta al giorno mentre è attiva e quando cambi questo valore, ma mai quelle successive all\'inizio di una registrazione di riferimento in corso. L\'elenco delle app viste, delle loro versioni e dei periodi di attività della VPN non scade: si cancella con \"Elimina tutti i dati\", più in basso. Tutto resta solo in questo telefono.</string>
     <plurals name="settings_retention_days">
         <item quantity="one">%1$d giorno</item>
         <item quantity="many">%1$d giorni</item>
@@ -126,4 +126,25 @@
     <string name="settings_storage_size">Database: %1$s</string>
     <string name="settings_storage_unknown">Database: dimensione non disponibile</string>
     <string name="settings_storage_text">Il file non si riduce quando i dati vecchi vengono cancellati: lo spazio liberato viene riusato per i nuovi.</string>
+    <string name="settings_erase_title">Elimina tutti i dati</string>
+    <string name="settings_erase_text">Cancella da questo telefono tutto ciò che HopWatch ha registrato, compresi l\'elenco delle app viste e gli snapshot di riferimento. Le impostazioni restano.</string>
+    <string name="settings_erase_button">Elimina tutti i dati</string>
+    <string name="settings_erase_vpn_on">Ferma prima la VPN dalla schermata principale: mentre è attiva HopWatch continua a scrivere. Con \"VPN sempre attiva\" va disattivata nelle impostazioni di Android.</string>
+    <string name="settings_erase_running">Eliminazione in corso</string>
+    <string name="settings_erase_dialog_title">Eliminare tutti i dati?</string>
+    <string name="settings_erase_dialog_text">Vengono cancellati: le connessioni registrate, le query DNS, i periodi di attività della VPN (sessioni), l\'elenco delle app viste e delle loro versioni, i nomi dei fronti ECH imparati, gli snapshot salvati e la registrazione di riferimento in corso. Poi il file del database viene riscritto, così i dati cancellati non restano nello spazio libero. Non si può annullare.</string>
+    <string name="settings_erase_dialog_recording">Una registrazione di riferimento è in corso: verrà persa, senza snapshot.</string>
+    <plurals name="settings_erase_dialog_snapshots">
+        <item quantity="one">%1$d snapshot salvato verrà eliminato (le copie esportate no).</item>
+        <item quantity="many">%1$d snapshot salvati verranno eliminati (le copie esportate no).</item>
+        <item quantity="other">%1$d snapshot salvati verranno eliminati (le copie esportate no).</item>
+    </plurals>
+    <string name="settings_erase_dialog_kept">Restano le impostazioni (retention, accesso all\'utilizzo, DNS).</string>
+    <string name="settings_erase_dialog_confirm">Elimina tutto</string>
+    <string name="settings_erase_dialog_cancel">Annulla</string>
+    <string name="settings_erase_done">Dati eliminati.</string>
+    <string name="settings_erase_done_not_compacted">Dati eliminati, ma il file non è stato riscritto (era in uso): riprova più tardi per togliere i resti dallo spazio libero.</string>
+    <string name="settings_erase_vpn_active">La VPN è attiva: nessun dato è stato eliminato. Fermala e riprova.</string>
+    <string name="settings_erase_failed">Eliminazione non riuscita: nessun dato è stato cancellato.</string>
+    <string name="home_snapshot">Registrazione di riferimento</string>
 </resources>

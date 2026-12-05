@@ -40,6 +40,21 @@ class ForegroundAppsTest {
     }
 
     @Test
+    fun forgetDropsTheHistoryAndTheNextQueryStartsAgain() {
+        val usage = FakeUsage()
+        usage.events += ev(6_000, RESUMED, "org.a")
+        val apps = ForegroundApps(usage, enabled = { true }, lookbackMs = 5_000)
+        val timeline = apps.timeline(10_000)!!
+        assertEquals(setOf("org.a"), timeline.at(8_000))
+
+        apps.forget()
+
+        assertNull("nothing left in memory", timeline.at(8_000))
+        apps.timeline(10_500)
+        assertEquals(5_500L, usage.queries.last().first)
+    }
+
+    @Test
     fun timelineFollowsResumedActivities() {
         val timeline = ForegroundTimeline()
         timeline.apply(

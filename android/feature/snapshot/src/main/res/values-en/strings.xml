@@ -1,4 +1,111 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- English translations of :feature:snapshot. -->
-<resources />
+<!-- English UI strings of :feature:snapshot. Each module keeps its own strings,
+     separate from :app (docs/plans/M1.md §2). -->
+<resources>
+    <string name="snapshot_back">Back</string>
+    <string name="snapshot_title">Reference</string>
+    <string name="snapshot_intro">Record for a few days how the phone behaves as it is today (for example without a SIM and without messaging apps). The resulting snapshot is the reference to compare tomorrow\'s phone with. It holds aggregates only: no IP address, no single connection.</string>
+
+    <!-- Recording in progress -->
+    <string name="snapshot_recording_title">Recording in progress</string>
+    <string name="snapshot_recording_name">Name: %1$s</string>
+    <string name="snapshot_recording_started">Started: %1$s</string>
+    <string name="snapshot_recording_planned_end">Planned end: %1$s</string>
+    <plurals name="snapshot_recording_days">
+        <item quantity="one">%1$d day elapsed</item>
+        <item quantity="other">%1$d days elapsed</item>
+    </plurals>
+    <plurals name="snapshot_recording_coverage">
+        <item quantity="one">VPN on for %1$d%% of the time (%2$d session)</item>
+        <item quantity="other">VPN on for %1$d%% of the time (%2$d sessions)</item>
+    </plurals>
+    <string name="snapshot_recording_coverage_unknown">VPN coverage not computed yet</string>
+    <string name="snapshot_recording_db">Database: %1$s · free space: %2$s</string>
+    <string name="snapshot_recording_low_space">Less than 1 GB free: free some space, or the recording may stop.</string>
+    <string name="snapshot_recording_over">The period is over: create the snapshot.</string>
+    <string name="snapshot_recording_retention">The retention deletes nothing of the recording period (from the start to the planned end) until you create the snapshot or stop the recording; what comes after the planned end is deleted as usual.</string>
+    <string name="snapshot_create_now">Create now</string>
+    <string name="snapshot_create_available">\"Create now\" will be available from %1$s.</string>
+    <string name="snapshot_cancel_recording">Stop without creating</string>
+    <string name="snapshot_cancel_recording_title">Stop the recording?</string>
+    <string name="snapshot_cancel_recording_text">The recording is cancelled without creating the snapshot. The raw data stays, but the retention deletes again what is older than its period.</string>
+    <string name="snapshot_cancel_recording_confirm">Stop</string>
+
+    <!-- Wizard -->
+    <string name="snapshot_start">Start recording</string>
+    <string name="snapshot_wizard_title">New reference recording</string>
+    <string name="snapshot_wizard_checklist">Before you start: \"Always-on VPN\" and \"Block connections without VPN\" for HopWatch; Android\'s Private DNS on \"Automatic\" or \"Off\"; \"Intercept DNS\" on; no HopWatch update during the recording.</string>
+    <string name="snapshot_wizard_name">Name</string>
+    <string name="snapshot_wizard_name_hint">If empty: today\'s date</string>
+    <string name="snapshot_wizard_duration">Length</string>
+    <plurals name="snapshot_duration_days">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
+    <string name="snapshot_duration_recommended">%1$s (recommended)</string>
+    <plurals name="snapshot_duration_minutes">
+        <item quantity="one">%1$d minute (debug builds only)</item>
+        <item quantity="other">%1$d minutes (debug builds only)</item>
+    </plurals>
+    <string name="snapshot_wizard_confirm">Start</string>
+    <string name="snapshot_wizard_cancel">Cancel</string>
+    <string name="snapshot_warning_debug">This is a debug build: the data is readable over adb. Do not use it for the reference recording.</string>
+    <string name="snapshot_warning_usage">\"Usage access\" is off in HopWatch\'s settings: the reference will not tell foreground from background traffic.</string>
+    <string name="snapshot_warning_retention">The retention is under 30 days: raise it in the settings.</string>
+    <string name="snapshot_warning_space">Less than 2 GB free.</string>
+    <string name="snapshot_warning_vpn">The VPN is off: nothing is recorded until you start it.</string>
+
+    <!-- Snapshot list -->
+    <string name="snapshot_list_title">Saved snapshots</string>
+    <string name="snapshot_list_empty">No snapshots.</string>
+    <string name="snapshot_status_complete">Created on this phone</string>
+    <string name="snapshot_status_imported">Imported</string>
+    <string name="snapshot_status_other">Unknown state</string>
+    <string name="snapshot_row_period">Period: %1$s</string>
+    <string name="snapshot_row_created">Created: %1$s · %2$s</string>
+    <string name="snapshot_export">Export</string>
+    <string name="snapshot_delete">Delete</string>
+    <string name="snapshot_import">Import a snapshot</string>
+    <string name="snapshot_unnamed">(no name)</string>
+
+    <!-- Export dialog -->
+    <string name="snapshot_export_title">What the file contains</string>
+    <string name="snapshot_export_contains">It contains: name, start and end (date and time) and coverage of the recording; name and version of the system (on GrapheneOS also the build), security patch, versions of HopWatch, of the engine and of the GeoIP databases, profile number. For every app and for the system: package name and app name (in the phone\'s language), whether it is a system app, versions, number of connections and bytes (in total, in the foreground and in the background), domains grouped by registrable domain with the full names seen and how often, ASNs and organisations, countries, ECH fronts, connections by hour of the day with the screen on or off. Full names can contain account or device names (for example mario.example.com); ASNs and CDN nodes reveal your operator and the area you connect from.</string>
+    <string name="snapshot_export_excludes">It does not contain: IP addresses of the phone and of the destinations (except an IPv6 written inside a name), ports, the single connections and their times, the single DNS queries, local network names, device identifiers (Android ID, serial number, model), Wi-Fi networks, the phone\'s accounts.</string>
+    <string name="snapshot_export_warning">Even so it reveals habits: when you use the phone and which services. Keep it as personal data and do not share it unless you know with whom. If you save it in a folder synced with the cloud, the file leaves the phone. The snapshots saved in HopWatch do not expire: delete them by hand or with \"Delete all data\".</string>
+    <string name="snapshot_export_confirm">Choose where to save it</string>
+    <string name="snapshot_export_cancel">Cancel</string>
+
+    <!-- Delete dialog -->
+    <string name="snapshot_delete_title">Delete the snapshot?</string>
+    <string name="snapshot_delete_text">\"%1$s\" is deleted from HopWatch. Exported copies are not touched.</string>
+    <string name="snapshot_delete_confirm">Delete</string>
+    <string name="snapshot_delete_cancel">Cancel</string>
+
+    <!-- Messages -->
+    <string name="snapshot_msg_started">Recording started.</string>
+    <string name="snapshot_msg_already_recording">A recording is already in progress.</string>
+    <string name="snapshot_msg_created">Snapshot created.</string>
+    <string name="snapshot_msg_too_early">Too early: the recording has not reached the minimum length yet.</string>
+    <string name="snapshot_msg_create_failed">The snapshot could not be created.</string>
+    <string name="snapshot_msg_exported">Snapshot exported.</string>
+    <string name="snapshot_msg_export_failed">The export failed.</string>
+    <string name="snapshot_msg_imported">Snapshot imported.</string>
+    <string name="snapshot_msg_import_too_large">File too large (over 20 MB).</string>
+    <string name="snapshot_msg_import_not_json">The file is not JSON.</string>
+    <string name="snapshot_msg_import_not_snapshot">The file is not a HopWatch snapshot.</string>
+    <string name="snapshot_msg_import_newer">The snapshot comes from a newer HopWatch: update the app to read it.</string>
+    <string name="snapshot_msg_import_invalid">The snapshot is incomplete or holds invalid values.</string>
+    <string name="snapshot_msg_import_failed">The import failed.</string>
+    <string name="snapshot_msg_deleted">Snapshot deleted.</string>
+    <string name="snapshot_msg_action_failed">The operation failed: the storage did not respond. Try again.</string>
+    <string name="snapshot_busy">Working</string>
+
+    <!-- Notification -->
+    <string name="snapshot_notification_channel">Reference recording</string>
+    <string name="snapshot_notification_channel_description">Notice at the end of the reference recording period</string>
+    <string name="snapshot_notification_title">Reference recording finished</string>
+    <string name="snapshot_notification_text">\"%1$s\": open HopWatch and create the snapshot.</string>
+    <string name="snapshot_msg_create_too_large">The snapshot would exceed the 20 MB HopWatch can import: it was not created. The recording stays in progress.</string>
+</resources>

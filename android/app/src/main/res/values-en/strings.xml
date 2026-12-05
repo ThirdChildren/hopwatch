@@ -93,7 +93,7 @@
     <string name="settings_title">Settings</string>
     <string name="settings_back">Back</string>
     <string name="settings_retention_title">Data retention</string>
-    <string name="settings_retention_text">How many days HopWatch keeps the recorded connections and DNS queries. Older ones are deleted when the app opens, when the VPN starts, once a day while it is on and when you change this value, but never those after the start of a reference recording in progress. The list of apps seen, their versions and the periods the VPN was on stay until you delete them. Everything stays on this phone only.</string>
+    <string name="settings_retention_text">How many days HopWatch keeps the recorded connections and DNS queries. Older ones are deleted when the app opens, when the VPN starts, once a day while it is on and when you change this value, but never those after the start of a reference recording in progress. The list of apps seen, their versions and the periods the VPN was on do not expire: \"Delete all data\", below, removes them. Everything stays on this phone only.</string>
     <plurals name="settings_retention_days">
         <item quantity="one">%1$d day</item>
         <item quantity="other">%1$d days</item>
@@ -113,4 +113,24 @@
     <string name="settings_storage_size">Database: %1$s</string>
     <string name="settings_storage_unknown">Database: size not available</string>
     <string name="settings_storage_text">The file does not shrink when old data is deleted: the space freed is reused for new data.</string>
+    <string name="settings_erase_title">Delete all data</string>
+    <string name="settings_erase_text">Deletes from this phone everything HopWatch recorded, the list of apps seen and the reference snapshots included. The settings stay.</string>
+    <string name="settings_erase_button">Delete all data</string>
+    <string name="settings_erase_vpn_on">First stop the VPN from the main screen: while it is on HopWatch keeps writing. With \"Always-on VPN\" turn it off in Android\'s settings.</string>
+    <string name="settings_erase_running">Deleting</string>
+    <string name="settings_erase_dialog_title">Delete all data?</string>
+    <string name="settings_erase_dialog_text">This deletes: the recorded connections, the DNS queries, the periods the VPN was on (sessions), the list of apps seen and their versions, the ECH front names learnt, the saved snapshots and the reference recording in progress. Then the database file is rewritten, so the deleted data does not stay in its free space. It cannot be undone.</string>
+    <string name="settings_erase_dialog_recording">A reference recording is in progress: it will be lost, without a snapshot.</string>
+    <plurals name="settings_erase_dialog_snapshots">
+        <item quantity="one">%1$d saved snapshot will be deleted (exported copies will not).</item>
+        <item quantity="other">%1$d saved snapshots will be deleted (exported copies will not).</item>
+    </plurals>
+    <string name="settings_erase_dialog_kept">The settings stay (retention, usage access, DNS).</string>
+    <string name="settings_erase_dialog_confirm">Delete everything</string>
+    <string name="settings_erase_dialog_cancel">Cancel</string>
+    <string name="settings_erase_done">Data deleted.</string>
+    <string name="settings_erase_done_not_compacted">Data deleted, but the file was not rewritten (it was in use): try again later to clear the leftovers from its free space.</string>
+    <string name="settings_erase_vpn_active">The VPN is on: nothing was deleted. Stop it and try again.</string>
+    <string name="settings_erase_failed">Deletion failed: nothing was deleted.</string>
+    <string name="home_snapshot">Reference recording</string>
 </resources>

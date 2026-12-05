@@ -84,6 +84,12 @@ class EventIngestor(
     private val apps: AppResolver? = null,
     private val foreground: ForegroundApps? = null,
     private val retention: Retention? = null,
+    /**
+     * Called on the writer after every flush that wrote, with its time
+     * (the end of a reference recording is noticed here, without a timer).
+     * Must be quick and must not touch the database.
+     */
+    private val afterFlush: (Long) -> Unit = {},
 ) : EngineEventConsumer {
     private val lock = Mutex()
     private val sessions = SessionTracker(store, engineVersion, appVersionName)
@@ -254,6 +260,51 @@ class EventIngestor(
     suspend fun flush() {
         locked { flushLocked() }
     }
+
+    /**
+     * Runs [block] on the writer under the lock, after writing the buffer:
+     * other writes of the database (snapshot rows, GeoIP completion) stay
+     * serialized with the ingestion, as the single writer of ADR-044.
+     */
+    suspend fun <T> exclusive(block: suspend () -> T): T {
+        var result: Result<T>? = null
+        locked {
+            flushLocked()
+            result =
+                try {
+                    Result.success(block())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+        }
+        return checkNotNull(result).getOrThrow()
+    }
+
+    /**
+     * Runs [block] under the lock only if no run is live, i.e. the VPN is
+     * off and every session is closed ("Delete all data", finding 42):
+     * nothing can write between the check and [block]. Afterwards the
+     * process forgets what it wrote (apps), so a new run writes them again,
+     * the DNS correlation and the foreground history kept in memory.
+     * Returns false, without running [block], while a run is live.
+     */
+    suspend fun whenIdle(block: suspend () -> Unit): Boolean =
+        exclusive {
+            if (sessions.hasLiveRuns()) {
+                false
+            } else {
+                try {
+                    block()
+                } finally {
+                    writtenApps.clear()
+                    correlator.clear()
+                    foreground?.forget()
+                }
+                true
+            }
+        }
 
     /** Callable from any thread. */
     fun stats(): IngestStats =
@@ -505,6 +556,11 @@ class EventIngestor(
         appsWritten.addAndGet(context.apps.size.toLong())
         echNamesWritten.addAndGet(echSeen.size.toLong())
         flushes.incrementAndGet()
+        try {
+            afterFlush(now)
+        } catch (_: Exception) {
+            // A notification problem never stops the ingestion.
+        }
         flowsInserted.addAndGet((newFlows.size - result.duplicateFlows).toLong())
         duplicateFlows.addAndGet(result.duplicateFlows.toLong())
         orphanChanges.addAndGet(result.orphanChanges.toLong())

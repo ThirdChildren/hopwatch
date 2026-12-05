@@ -2,10 +2,13 @@
 package dev.hopwatch.ui.settings
 
 import app.cash.turbine.test
+import dev.hopwatch.core.data.erase.EraseResult
+import dev.hopwatch.core.data.erase.EraseSummary
 import dev.hopwatch.core.data.settings.PreferenceStore
 import dev.hopwatch.core.data.settings.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -186,6 +189,124 @@ class SettingsViewModelTest {
         }
         return state!!
     }
+
+    private val vpnActive = MutableStateFlow(false)
+    private var eraseCalls = 0
+    private var eraseResult: EraseResult = EraseResult.Done(compacted = true)
+    private var eraseThread: String? = null
+
+    private fun eraseViewModel() =
+        SettingsViewModel(
+            settings = Settings({ store }, io = dispatcher),
+            usageAccessGranted = { granted },
+            databaseBytes = { bytes },
+            formatBytes = { "${it / 1_000_000} MB" },
+            onRetentionChanged = { retentionRuns++ },
+            ioDispatcher = dispatcher,
+            vpnActive = vpnActive,
+            eraseSummary = { EraseSummary(recordingActive = true, snapshots = 2) },
+            eraseAll = {
+                eraseCalls++
+                eraseResult
+            },
+        )
+
+    @Test
+    fun eraseAsksFirstThenDeletesAndKeepsTheSettings() =
+        runTest(dispatcher) {
+            store.putInt("retention_days", 7)
+            val vm = eraseViewModel()
+            vm.uiState.test {
+                advanceUntilIdle()
+                vm.onEraseClicked()
+                advanceUntilIdle()
+                val asking = expectMostRecentItem()
+                assertEquals(EraseSummary(recordingActive = true, snapshots = 2), asking.eraseConfirm)
+                assertEquals(0, eraseCalls)
+
+                bytes = 4_000_000
+                vm.onEraseConfirmed()
+                advanceUntilIdle()
+                val done = expectMostRecentItem()
+                assertEquals(1, eraseCalls)
+                assertNull(done.eraseConfirm)
+                assertFalse(done.erasing)
+                assertEquals(SettingsUiState.EraseOutcome.DONE, done.eraseOutcome)
+                assertEquals("4 MB", done.databaseSize)
+                assertEquals(7, done.retentionDays)
+            }
+        }
+
+    @Test
+    fun dismissingDeletesNothing() =
+        runTest(dispatcher) {
+            val vm = eraseViewModel()
+            vm.uiState.test {
+                advanceUntilIdle()
+                vm.onEraseClicked()
+                advanceUntilIdle()
+                vm.onEraseDismissed()
+                vm.onEraseConfirmed()
+                advanceUntilIdle()
+                val state = expectMostRecentItem()
+                assertNull(state.eraseConfirm)
+                assertNull(state.eraseOutcome)
+                assertEquals(0, eraseCalls)
+            }
+        }
+
+    @Test
+    fun withTheVpnOnTheButtonDoesNothing() =
+        runTest(dispatcher) {
+            vpnActive.value = true
+            val vm = eraseViewModel()
+            vm.uiState.test {
+                advanceUntilIdle()
+                assertTrue(expectMostRecentItem().vpnActive)
+                vm.onEraseClicked()
+                vm.onEraseConfirmed()
+                advanceUntilIdle()
+                assertNull(vm.uiState.value.eraseConfirm)
+                assertFalse(vm.uiState.value.erasing)
+                assertEquals(0, eraseCalls)
+            }
+        }
+
+    @Test
+    fun theVpnStartingDuringTheDialogIsReported() =
+        runTest(dispatcher) {
+            val vm = eraseViewModel()
+            vm.uiState.test {
+                advanceUntilIdle()
+                vm.onEraseClicked()
+                advanceUntilIdle()
+                // The VPN came on meanwhile: the eraser refuses under the ingestor's lock.
+                eraseResult = EraseResult.VpnActive
+                vm.onEraseConfirmed()
+                advanceUntilIdle()
+                assertEquals(SettingsUiState.EraseOutcome.VPN_ACTIVE, expectMostRecentItem().eraseOutcome)
+            }
+        }
+
+    @Test
+    fun failuresAndPartialCompactionAreReported() =
+        runTest(dispatcher) {
+            val vm = eraseViewModel()
+            vm.uiState.test {
+                advanceUntilIdle()
+                for ((result, outcome) in listOf(
+                    EraseResult.Done(compacted = false) to SettingsUiState.EraseOutcome.DONE_NOT_COMPACTED,
+                    EraseResult.Failed to SettingsUiState.EraseOutcome.FAILED,
+                )) {
+                    eraseResult = result
+                    vm.onEraseClicked()
+                    advanceUntilIdle()
+                    vm.onEraseConfirmed()
+                    advanceUntilIdle()
+                    assertEquals(outcome, expectMostRecentItem().eraseOutcome)
+                }
+            }
+        }
 
     private class MemoryStore : PreferenceStore {
         val ints = HashMap<String, Int>()

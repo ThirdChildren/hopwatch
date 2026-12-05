@@ -10,9 +10,12 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.hopwatch.AppGraph
 import dev.hopwatch.core.data.context.isUsageAccessGranted
+import dev.hopwatch.core.data.erase.EraseResult
+import dev.hopwatch.core.data.erase.EraseSummary
 import dev.hopwatch.core.data.retention.RetentionPolicy
 import dev.hopwatch.core.data.settings.Settings
 import dev.hopwatch.core.data.settings.SettingsValues
+import dev.hopwatch.vpn.VpnState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +25,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -38,6 +43,12 @@ data class SettingsUiState(
     val interceptDns: Boolean = true,
     /** Formatted size of the database files; null until measured. */
     val databaseSize: String? = null,
+    /** The VPN is on (or starting/stopping): "Delete all data" waits for it to be off. */
+    val vpnActive: Boolean = false,
+    /** The confirmation of "Delete all data", with what would go besides the capture; null when closed. */
+    val eraseConfirm: EraseSummary? = null,
+    val erasing: Boolean = false,
+    val eraseOutcome: EraseOutcome? = null,
 ) {
     /** The choices shown, with the current value even if it is not a preset. */
     val retentionOptions: List<Int>
@@ -62,6 +73,20 @@ data class SettingsUiState(
         /** Granted in the system but disabled here: HopWatch does not use it, the user may revoke it. */
         UNUSED,
         OFF,
+    }
+
+    enum class EraseOutcome {
+        /** Every table is empty and the file was rewritten. */
+        DONE,
+
+        /** Every table is empty, but the file could not be compacted now (it is at the next erase or VACUUM). */
+        DONE_NOT_COMPACTED,
+
+        /** The VPN was on: nothing was deleted. */
+        VPN_ACTIVE,
+
+        /** Nothing was deleted. */
+        FAILED,
     }
 
     companion object {
@@ -89,10 +114,17 @@ class SettingsViewModel(
     private val onRetentionChanged: () -> Unit,
     private val onUsageAccessRechecked: () -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** True while the VPN is not off (finding 42: the erase needs the VPN off). */
+    vpnActive: Flow<Boolean> = flowOf(false),
+    private val eraseSummary: suspend () -> EraseSummary = { EraseSummary(recordingActive = false, snapshots = 0) },
+    private val eraseAll: suspend () -> EraseResult = { EraseResult.Failed },
 ) : ViewModel() {
     private data class Local(
         val usageAccessGranted: Boolean = false,
         val databaseSize: String? = null,
+        val eraseConfirm: EraseSummary? = null,
+        val erasing: Boolean = false,
+        val eraseOutcome: SettingsUiState.EraseOutcome? = null,
     )
 
     private val local = MutableStateFlow(Local())
@@ -100,7 +132,7 @@ class SettingsViewModel(
     val effects: Flow<SettingsEffect> = effectChannel.receiveAsFlow()
 
     val uiState: StateFlow<SettingsUiState> =
-        combine(settings.values, local) { values, l -> values.toUiState(l) }
+        combine(settings.values, local, vpnActive) { values, l, vpn -> values.toUiState(l, vpn) }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(stopTimeoutMillis = STOP_TIMEOUT_MS),
@@ -145,6 +177,65 @@ class SettingsViewModel(
         viewModelScope.launch { settings.setInterceptDns(enabled) }
     }
 
+    /** Opens the confirmation, which names the recording in progress and the snapshots that would go. */
+    fun onEraseClicked() {
+        if (uiState.value.vpnActive || local.value.erasing) return
+        viewModelScope.launch {
+            val summary =
+                withContext(ioDispatcher) {
+                    try {
+                        eraseSummary()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Unknown: the dialog names everything that may exist.
+                        EraseSummary(recordingActive = true, snapshots = 1)
+                    }
+                }
+            local.update { it.copy(eraseConfirm = summary, eraseOutcome = null) }
+        }
+    }
+
+    fun onEraseDismissed() {
+        local.update { it.copy(eraseConfirm = null) }
+    }
+
+    /** Off the main thread; the erase itself refuses while the VPN is on (under the ingestor's lock). */
+    fun onEraseConfirmed() {
+        if (local.value.eraseConfirm == null || local.value.erasing) return
+        local.update { it.copy(eraseConfirm = null, erasing = true, eraseOutcome = null) }
+        viewModelScope.launch {
+            val outcome =
+                try {
+                    when (val result = withContext(ioDispatcher) { eraseAll() }) {
+                        is EraseResult.Done -> {
+                            if (result.compacted) {
+                                SettingsUiState.EraseOutcome.DONE
+                            } else {
+                                SettingsUiState.EraseOutcome.DONE_NOT_COMPACTED
+                            }
+                        }
+
+                        EraseResult.VpnActive -> {
+                            SettingsUiState.EraseOutcome.VPN_ACTIVE
+                        }
+
+                        EraseResult.Failed -> {
+                            SettingsUiState.EraseOutcome.FAILED
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    SettingsUiState.EraseOutcome.FAILED
+                } finally {
+                    local.update { it.copy(erasing = false) }
+                }
+            local.update { it.copy(eraseOutcome = outcome) }
+            refresh()
+        }
+    }
+
     private fun refresh() {
         viewModelScope.launch {
             val granted = withContext(ioDispatcher) { usageAccessGranted() }
@@ -163,15 +254,22 @@ class SettingsViewModel(
         }
     }
 
-    private fun SettingsValues.toUiState(l: Local) =
-        SettingsUiState(
-            loading = false,
-            retentionDays = retentionDays,
-            foregroundAppsEnabled = foregroundAppsEnabled,
-            usageAccessGranted = l.usageAccessGranted,
-            interceptDns = interceptDns,
-            databaseSize = l.databaseSize,
-        )
+    private fun SettingsValues.toUiState(
+        l: Local,
+        vpnActive: Boolean,
+    ) = SettingsUiState(
+        loading = false,
+        retentionDays = retentionDays,
+        foregroundAppsEnabled = foregroundAppsEnabled,
+        usageAccessGranted = l.usageAccessGranted,
+        interceptDns = interceptDns,
+        databaseSize = l.databaseSize,
+        vpnActive = vpnActive,
+        // The VPN started while the dialog was open: the button explains why it is disabled.
+        eraseConfirm = l.eraseConfirm.takeUnless { vpnActive },
+        erasing = l.erasing,
+        eraseOutcome = l.eraseOutcome,
+    )
 
     companion object {
         private const val STOP_TIMEOUT_MS = 5_000L
@@ -189,8 +287,14 @@ class SettingsViewModel(
                         formatBytes = { Formatter.formatShortFileSize(app, it) },
                         onRetentionChanged = graph.ingestor::requestRetention,
                         onUsageAccessRechecked = graph::recheckUsageAccess,
+                        vpnActive = graph.vpnState.state.map { it.isActive() },
+                        eraseSummary = graph.dataEraser::summary,
+                        eraseAll = graph.dataEraser::eraseAll,
                     )
                 }
             }
     }
 }
+
+/** Anything but off or failed: the engine may still write (finding 42). */
+fun VpnState.isActive(): Boolean = this !is VpnState.Off && this !is VpnState.Error
