@@ -343,25 +343,53 @@ func TestDomainPriorityAndTLS(t *testing.T) {
 	}
 }
 
-// TestSNIOuterAndECHFront: sni_outer names only a flow without a name and
-// gives way to every other source (ADR-066, update of 2026-12-03); the ECH
-// front is reported in an update without touching the domain.
+// TestSNIOuterAndECHFront: sni_outer wins over a dns name and gives way to
+// sni and http (ADR-075: sni > http > sni_outer > dns); a dns name that
+// arrives later is kept in dnsName and names only a flow without a name;
+// the ECH front is reported in an update without touching the domain.
 func TestSNIOuterAndECHFront(t *testing.T) {
 	tr, rec := newTestTracker(t, 10*time.Millisecond)
 	named := tr.Open(Open{Proto: ProtoTCP, Src: appSrc, Dst: dst, UID: 1,
-		Meta: Meta{Domain: "example.org", DomainSrc: DomainDNS}})
-	if named.SetDomain("outer.example", DomainSNIOuter) {
-		t.Error("sni_outer replaced a dns name")
+		Meta: Meta{Domain: "example.org", DomainSrc: DomainDNS, DNSName: "example.org"}})
+	if !named.SetDomain("outer.example", DomainSNIOuter) {
+		t.Error("sni_outer did not replace a dns name")
+	}
+	named.SetSNIOuter("outer.example")
+	if m := named.Meta(); m.Domain != "outer.example" || m.DNSName != "example.org" || m.SNIOuter != "outer.example" {
+		t.Errorf("Meta() = %+v", m)
+	}
+	if !named.SetDomain("www.example.org", DomainSNI) || named.SetDomain("outer.example", DomainSNIOuter) {
+		t.Error("sni and sni_outer out of order")
 	}
 	bare := tr.Open(Open{Proto: ProtoTCP, Src: appSrc, Dst: dst, UID: 1})
 	if !bare.SetDomain("outer.example", DomainSNIOuter) {
 		t.Error("sni_outer did not name a flow without a name")
 	}
-	if !bare.SetDomain("real.example", DomainDNS) {
-		t.Error("a dns name did not replace sni_outer")
+	if bare.SetDomain("real.example", DomainDNS) {
+		t.Error("a dns name replaced sni_outer")
 	}
-	if bare.SetDomain("outer.example", DomainSNIOuter) {
-		t.Error("sni_outer replaced the dns name that came later")
+	bare.SetDNSName("real.example")
+	if m := bare.Meta(); m.Domain != "outer.example" || m.DomainSrc != DomainSNIOuter || m.DNSName != "real.example" {
+		t.Errorf("late dns name: Meta() = %+v", m)
+	}
+	late := tr.Open(Open{Proto: ProtoTCP, Src: appSrc, Dst: dst, UID: 1})
+	late.SetDNSName("late.example")
+	if m := late.Meta(); m.Domain != "late.example" || m.DomainSrc != DomainDNS || m.DNSName != "late.example" {
+		t.Errorf("late dns name without a name: Meta() = %+v", m)
+	}
+	var lateUpd Meta
+	waitFor(t, "dnsName update", func() bool {
+		for _, u := range rec.ofKind(KindUpdate) {
+			if u.ID == late.ID {
+				lateUpd = u.Meta
+				return true
+			}
+		}
+		return false
+	})
+	js := string((&Event{Kind: KindUpdate, ID: late.ID, Meta: lateUpd}).AppendJSON(nil))
+	if !strings.Contains(js, `"domain":"late.example","domainSrc":"dns"`) || !strings.Contains(js, `"dnsName":"late.example"`) {
+		t.Errorf("flow_update JSON = %s", js)
 	}
 	front := tr.Open(Open{Proto: ProtoTCP, Src: appSrc, Dst: dst, UID: 1})
 	front.SetTLS("h2", true)
@@ -383,7 +411,7 @@ func TestSNIOuterAndECHFront(t *testing.T) {
 	if m := front.Meta(); m.Domain != "" || m.ECHFront != "cover.example" {
 		t.Errorf("Meta() = %+v", m)
 	}
-	js := string((&Event{Kind: KindOpen, ID: 1, Meta: front.Meta()}).AppendJSON(nil))
+	js = string((&Event{Kind: KindOpen, ID: 1, Meta: front.Meta()}).AppendJSON(nil))
 	if !strings.Contains(js, `"domainSrc":"none"`) || !strings.Contains(js, `"echFront":"cover.example"`) {
 		t.Errorf("flow_open JSON = %s", js)
 	}

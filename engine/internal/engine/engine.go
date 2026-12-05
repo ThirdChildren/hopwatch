@@ -65,6 +65,11 @@ type Engine struct {
 	dnsSel *dns.Selector
 	dnsNet *dns.NetworkForwarder
 	dot    *dns.DoTForwarder
+	// names observes the DNS responses, of the fake DNS and passive
+	// (M1-P5b): IP->name cache, ECH public names of the run and known
+	// fronts (ADR-075), dns events. Always set, also with the fake DNS
+	// off.
+	names *dns.Observer
 
 	protectReported atomic.Bool
 	stopping        atomic.Bool
@@ -149,6 +154,21 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 		dialer = upstream.NewDirect(protect)
 	}
 
+	ownerUID := func(proto int, src, dst netip.AddrPort) int32 {
+		return clampUID(c.OwnerUID(proto, src, dst))
+	}
+	// The cache, the set of the run and the fronts live as long as this
+	// run; the curated fronts and echFronts hold with the fake DNS off
+	// too, and the passive observation needs no fake DNS.
+	e.names = dns.NewObserver(dns.ObserverConfig{
+		Cache:    dns.NewCache(0, nil),
+		ECHNames: dns.NewECHNames(0, nil),
+		Fronts:   dns.NewFronts(cfg.ECHFronts),
+		Emit:     e.events.emitDNS,
+		Logger:   log,
+		OnPanic:  e.onPanic,
+	})
+
 	var fakeDNS netip.Addr
 	if cfg.FakeDNS != "" {
 		fakeDNS, _ = ParseFakeDNS(cfg.FakeDNS) // validated above
@@ -177,7 +197,8 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 			e.applyDNS(cfg)
 			e.dns, err = dns.NewRelay(dns.Config{
 				Forwarder: e.dnsSel,
-				ECHNames:  dns.NewECHNames(0, nil),
+				Observer:  e.names,
+				OwnerUID:  ownerUID,
 				Logger:    log,
 				OnPanic:   e.onPanic,
 			})
@@ -201,9 +222,8 @@ func start(cfg Config, tunFd int, c Controller, sink EventSink, opts options) (*
 		Flows:        e.flows,
 		FakeDNS:      fakeDNS,
 		DNS:          e.dns,
-		OwnerUID: func(proto int, src, dst netip.AddrPort) int32 {
-			return clampUID(c.OwnerUID(proto, src, dst))
-		},
+		Names:        e.names,
+		OwnerUID:     ownerUID,
 	})
 	if err != nil {
 		if e.dot != nil {
@@ -426,7 +446,11 @@ func (e *Engine) Stats() Stats {
 		DNSQueries:        e.dnsQueries(),
 		DNSFailures:       e.dnsFailures(),
 		DNSRejected:       c.DNSRejected.Load(),
-		ECHPublicNames:    e.echNames(),
+		ECHPublicNames:    int64(e.names.ECHNamesLen()),
+		DNSCacheEntries:   int64(e.names.CacheLen()),
+		DNSOverload:       e.dnsOverload(),
+		DNSMalformed:      e.names.Malformed(),
+		DNSPassive:        e.names.PassiveResponses(),
 		UDPFailedDropped:  c.UDPFailedDropped.Load(),
 		UDPNegEntries:     int64(e.st.UDPNegEntries()),
 		DoTState:          e.dotState(),
@@ -474,9 +498,9 @@ func (e *Engine) dnsFailures() int64 {
 	return e.dns.Failures()
 }
 
-func (e *Engine) echNames() int64 {
+func (e *Engine) dnsOverload() int64 {
 	if e.dns == nil {
 		return 0
 	}
-	return int64(e.dns.ECHNamesLen())
+	return e.dns.Overload()
 }

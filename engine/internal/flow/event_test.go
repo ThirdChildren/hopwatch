@@ -44,6 +44,16 @@ func TestEventJSON(t *testing.T) {
 		{"update ech front", Event{Kind: KindUpdate, ID: 10, Ts: 3, Up: 600,
 			Meta: Meta{ECH: true, HasTLS: true, ECHFront: "cover.example"}},
 			`{"t":"flow_update","id":10,"ts":3,"up":600,"down":0,"ech":true,"echFront":"cover.example"}`},
+		{"open with dns name", Event{Kind: KindOpen, ID: 11, Ts: 4, Proto: 6,
+			Src: netip.MustParseAddrPort("10.111.222.1:48211"), Dst: netip.MustParseAddrPort("203.0.113.53:443"), UID: 10234,
+			Meta: Meta{Domain: "example.org", DomainSrc: DomainDNS, DNSName: "example.org"}},
+			`{"t":"flow_open","id":11,"ts":4,"proto":6,"src":"10.111.222.1:48211","dst":"203.0.113.53:443","uid":10234,"domain":"example.org","domainSrc":"dns","dnsName":"example.org"}`},
+		{"update sni_outer over dns (ADR-075)", Event{Kind: KindUpdate, ID: 12, Ts: 5, Up: 600,
+			Meta: Meta{Domain: "news.example.net", DomainSrc: DomainSNIOuter, SNIOuter: "news.example.net", ALPN: "h2", ECH: true, HasTLS: true}},
+			`{"t":"flow_update","id":12,"ts":5,"up":600,"down":0,"domain":"news.example.net","domainSrc":"sni_outer","alpn":"h2","ech":true,"sniOuter":"news.example.net"}`},
+		{"update front with late dns name", Event{Kind: KindUpdate, ID: 13, Ts: 6, Up: 600,
+			Meta: Meta{ECH: true, HasTLS: true, ECHFront: "cloudflare-ech.com", SNIOuter: "cloudflare-ech.com", DNSName: "www.example.org"}},
+			`{"t":"flow_update","id":13,"ts":6,"up":600,"down":0,"ech":true,"echFront":"cloudflare-ech.com","sniOuter":"cloudflare-ech.com","dnsName":"www.example.org"}`},
 		{"close fin", Event{Kind: KindClose, ID: 1842, Ts: 1764150030000, Up: 6144, Down: 40960, Reason: ReasonFIN},
 			`{"t":"flow_close","id":1842,"ts":1764150030000,"up":6144,"down":40960,"reason":"fin"}`},
 		{"close dial failed", Event{Kind: KindClose, ID: 1843, Ts: 1764150031001, Reason: ReasonDialFailed, Err: "unreachable"},
@@ -74,6 +84,12 @@ func TestMerge(t *testing.T) {
 	a.Merge(&Event{Kind: KindUpdate, ID: 1, Ts: 50, Up: 9, Down: 4})
 	if a.Meta.ECHFront != "cover.example" || !a.Meta.ECH || a.Down != 4 {
 		t.Errorf("echFront lost in a merge: %+v", a)
+	}
+	a.Merge(&Event{Kind: KindUpdate, ID: 1, Ts: 60, Up: 9, Down: 4, Meta: Meta{SNIOuter: "cover.example"}})
+	a.Merge(&Event{Kind: KindUpdate, ID: 1, Ts: 70, Up: 9, Down: 4, Meta: Meta{DNSName: "dns.example"}})
+	a.Merge(&Event{Kind: KindUpdate, ID: 1, Ts: 80, Up: 9, Down: 5})
+	if a.Meta.SNIOuter != "cover.example" || a.Meta.DNSName != "dns.example" || a.Meta.ECHFront != "cover.example" {
+		t.Errorf("sniOuter or dnsName lost in a merge: %+v", a.Meta)
 	}
 }
 

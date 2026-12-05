@@ -26,6 +26,8 @@ func TestStatsJSONKeys(t *testing.T) {
 		"udpNegEntries",
 		// M1-P5c (api.2)
 		"dotQueries", "dotFailures", "dotHandshakes", "dnsFallbacks",
+		// M1-P5b (api.2)
+		"dnsCacheEntries", "dnsOverload", "dnsMalformed", "dnsPassive",
 	}
 	// The only non-integer keys: dialErrorsBy, geo (M1-P6), dotState
 	// (M1-P5c, "off" in an empty snapshot).

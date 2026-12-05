@@ -11,6 +11,9 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
+
+	"github.com/ThirdChildren/hopwatch/engine/internal/dns"
+	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 )
 
 // The fake DNS (ADR-039). The traffic of the apps to Config.FakeDNS never
@@ -55,10 +58,11 @@ func (st *Stack) handleFakeDNSUDP(r *udp.ForwarderRequest, dst netip.AddrPort) {
 	conn := gonet.NewUDPConn(&wq, ep)
 	st.dnsConns[conn] = false
 	st.dnsUDP++
+	peer := dns.Peer{Src: source(r.ID()), Dst: dst}
 	st.wg.Add(1)
 	go func() {
 		defer st.wg.Done()
-		st.serveDNS(conn)
+		st.serveDNS(conn, peer)
 	}()
 }
 
@@ -72,6 +76,7 @@ func (st *Stack) handleFakeDNSTCP(r *tcp.ForwarderRequest, dst netip.AddrPort) {
 		r.Complete(true) // RST
 		return
 	}
+	peer := dns.Peer{Src: source(r.ID()), Dst: dst} // before Complete, which releases the SYN
 	var wq waiter.Queue
 	ep, terr := r.CreateEndpoint(&wq)
 	if terr != nil {
@@ -91,7 +96,7 @@ func (st *Stack) handleFakeDNSTCP(r *tcp.ForwarderRequest, dst netip.AddrPort) {
 	}
 	st.dnsConns[conn] = true
 	st.mu.Unlock()
-	st.serveDNS(conn)
+	st.serveDNS(conn, peer)
 }
 
 // reserveDNSTCP takes one of the MaxDNSTCPSessions slots of the TCP
@@ -114,7 +119,7 @@ func (st *Stack) releaseDNSTCP() {
 
 // serveDNS runs a relay session on conn until it ends, then forgets conn.
 // The caller holds a wg slot.
-func (st *Stack) serveDNS(conn io.Closer) {
+func (st *Stack) serveDNS(conn io.Closer, peer dns.Peer) {
 	defer func() {
 		st.mu.Lock()
 		if isTCP, ok := st.dnsConns[conn]; ok {
@@ -131,13 +136,19 @@ func (st *Stack) serveDNS(conn io.Closer) {
 	defer st.recoverFlow("dns", nil)
 	switch c := conn.(type) {
 	case *gonet.TCPConn:
-		st.cfg.DNS.ServeTCP(st.life, c, st.cfg.DNSIdleTimeout, st.currentGen)
+		st.cfg.DNS.ServeTCP(st.life, c, st.cfg.DNSIdleTimeout, st.currentGen, peer)
 	case *gonet.UDPConn:
-		st.cfg.DNS.ServeUDP(st.life, c, st.cfg.DNSIdleTimeout, st.currentGen)
+		st.cfg.DNS.ServeUDP(st.life, c, st.cfg.DNSIdleTimeout, st.currentGen, peer)
 	}
 }
 
-// isECHFront reports whether name is a known ECH public name (ADR-066).
-func (st *Stack) isECHFront(name string) bool {
-	return st.cfg.DNS != nil && st.cfg.DNS.IsECHPublicName(name)
+// dnsMeta returns the metadata of a flow towards dst known before it
+// opens: the name of the IP->name cache, as dnsName and as the domain
+// with source dns (ADR-039 point 5, ADR-075).
+func (st *Stack) dnsMeta(dst netip.AddrPort) flow.Meta {
+	name := st.cfg.Names.Lookup(dst.Addr())
+	if name == "" {
+		return flow.Meta{}
+	}
+	return flow.Meta{Domain: name, DomainSrc: flow.DomainDNS, DNSName: name}
 }

@@ -16,6 +16,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
 
+	"github.com/ThirdChildren/hopwatch/engine/internal/dns"
 	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 )
 
@@ -115,7 +116,7 @@ func (a *udpAssoc) run(gen context.Context) {
 		}
 	})
 
-	open := flow.Open{Proto: flow.ProtoUDP, Src: a.src, Dst: a.dst, Start: a.start}
+	open := flow.Open{Proto: flow.ProtoUDP, Src: a.src, Dst: a.dst, Start: a.start, Meta: st.dnsMeta(a.dst)}
 	if a.retry == nil {
 		// Before the dial (ADR-041): the app socket of a short exchange
 		// (a DNS query) may be gone by the time the dial returns. A retry
@@ -147,16 +148,33 @@ func (a *udpAssoc) run(gen context.Context) {
 	defer st.cnt.UDPActive.Add(-1)
 
 	rec := a.rec
+	// The DNS of an app towards another server is observed (ADR-039
+	// point 4): a query is noted before it is forwarded (its answer may
+	// come back before the write returns), a response examined after.
+	var onQuery, onResponse func([]byte)
+	if pf := st.passiveDNS(a.dst, rec, open.UID); pf != nil {
+		onQuery, onResponse = pf.Query, pf.Response
+	}
 	downDone := make(chan struct{})
 	st.wg.Add(1)
 	go func() {
 		defer st.wg.Done()
 		defer close(downDone)
 		defer st.recoverFlow("udp", func() { a.close(flow.ReasonError) })
-		a.pump(a.app, up, &st.cnt.BytesDown, rec.AddDown)
+		a.pump(a.app, up, &st.cnt.BytesDown, rec.AddDown, nil, onResponse)
 	}()
-	a.pump(up, a.app, &st.cnt.BytesUp, rec.AddUp)
+	a.pump(up, a.app, &st.cnt.BytesUp, rec.AddUp, onQuery, nil)
 	<-downDone
+}
+
+// passiveDNS returns the observer of a UDP flow towards port 53 of a
+// server other than the fake DNS (which never gets here), nil for any
+// other flow or without an observer.
+func (st *Stack) passiveDNS(dst netip.AddrPort, rec *flow.Record, uid int32) *dns.PassiveFlow {
+	if dst.Port() != dnsPort || st.cfg.Names == nil || rec == nil {
+		return nil
+	}
+	return st.cfg.Names.Passive(rec.ID, uid)
 }
 
 // dialFailed reports the failed dial, unless the association was closed
@@ -205,7 +223,9 @@ func (a *udpAssoc) setUp(up net.Conn, o flow.Open) bool {
 
 // pump copies datagrams from src to dst until an error or the idle timeout,
 // then closes the association (which also ends the other direction).
-func (a *udpAssoc) pump(dst, src net.Conn, total *atomic.Int64, count func(int)) {
+// before and after, if not nil, see every datagram just before and once
+// it has been written.
+func (a *udpAssoc) pump(dst, src net.Conn, total *atomic.Int64, count func(int), before, after func([]byte)) {
 	reason := flow.ReasonError
 	defer func() { a.close(reason) }()
 	bp := getBuf()
@@ -229,11 +249,17 @@ func (a *udpAssoc) pump(dst, src net.Conn, total *atomic.Int64, count func(int))
 			continue
 		}
 		a.lastActive.Store(a.st.now())
+		if before != nil {
+			before(buf[:n])
+		}
 		if _, err := dst.Write(buf[:n]); err != nil && !errors.Is(err, syscall.ECONNREFUSED) {
 			return
 		}
 		total.Add(int64(n))
 		count(n)
+		if after != nil {
+			after(buf[:n])
+		}
 	}
 }
 

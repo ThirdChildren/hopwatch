@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ThirdChildren/hopwatch/engine/internal/dns"
 	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 )
 
@@ -186,6 +187,22 @@ func (b *batcher) emitDNSUpstream(state, errClass string) {
 	q := &queued{raw: raw}
 	b.upstream = q
 	b.pushLocked(q)
+}
+
+// emitDNS queues a dns event (M1-P5b). It never blocks; with the queue full
+// the event is dropped and counted, like a flow event.
+func (b *batcher) emitDNS(ev *dns.Event) {
+	raw := ev.AppendJSON(make([]byte, 0, 256))
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	if len(b.queue) >= b.limit {
+		b.dropLocked()
+		return
+	}
+	b.pushLocked(&queued{raw: raw})
 }
 
 // emitError queues an engine_error. A fatal error is never dropped and is

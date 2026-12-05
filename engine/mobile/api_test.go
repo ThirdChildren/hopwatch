@@ -113,9 +113,9 @@ func TestStartStopLifecycle(t *testing.T) {
 	}
 	// 11 keys of api.1, 6 added in M1-P2 (dialErrorsBy is an object), 3
 	// in M1-P3, 6 in M1-P5a, 5 in M1-P5c (dotState a string), 1 in M1-P6
-	// (geo, an object).
-	if len(stats) != 32 {
-		t.Errorf("Stats has %d keys, want 32", len(stats))
+	// (geo, an object), 4 in M1-P5b.
+	if len(stats) != 36 {
+		t.Errorf("Stats has %d keys, want 36", len(stats))
 	}
 	if g := string(stats["goroutines"]); g == "0" || g == "" {
 		t.Errorf("goroutines = %q while running, want > 0", g)

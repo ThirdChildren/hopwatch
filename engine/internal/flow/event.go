@@ -96,7 +96,7 @@ func (e *Event) AppendJSON(b []byte) []byte {
 		}
 		b = appendStringField(b, "domainSrc", src)
 		b = appendTLS(b, &e.Meta)
-		b = appendECHFront(b, &e.Meta)
+		b = appendNames(b, &e.Meta)
 		b = appendGeo(b, e.Meta.Geo)
 	case KindUpdate:
 		b = appendCounters(b, e.Up, e.Down)
@@ -107,7 +107,7 @@ func (e *Event) AppendJSON(b []byte) []byte {
 			b = appendStringField(b, "domainSrc", e.Meta.DomainSrc)
 		}
 		b = appendTLS(b, &e.Meta)
-		b = appendECHFront(b, &e.Meta)
+		b = appendNames(b, &e.Meta)
 		b = appendGeo(b, e.Meta.Geo)
 	case KindClose:
 		b = appendCounters(b, e.Up, e.Down)
@@ -137,11 +137,19 @@ func appendTLS(b []byte, m *Meta) []byte {
 	return strconv.AppendBool(b, m.ECH)
 }
 
-func appendECHFront(b []byte, m *Meta) []byte {
-	if m.ECHFront == "" {
-		return b
+// appendNames appends the name candidates other than the domain
+// (ADR-075): echFront, sniOuter and dnsName, each when set.
+func appendNames(b []byte, m *Meta) []byte {
+	if m.ECHFront != "" {
+		b = appendStringField(b, "echFront", m.ECHFront)
 	}
-	return appendStringField(b, "echFront", m.ECHFront)
+	if m.SNIOuter != "" {
+		b = appendStringField(b, "sniOuter", m.SNIOuter)
+	}
+	if m.DNSName != "" {
+		b = appendStringField(b, "dnsName", m.DNSName)
+	}
+	return b
 }
 
 func appendGeo(b []byte, g *Geo) []byte {

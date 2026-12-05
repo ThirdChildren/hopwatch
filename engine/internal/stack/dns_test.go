@@ -4,6 +4,7 @@ package stack
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
@@ -86,6 +87,36 @@ type dnsEnv struct {
 	dialer *recordingDialer
 	fwd    *dns.NetworkForwarder
 	relay  *dns.Relay
+	obs    *dns.Observer
+	dnsEvs *dnsRecorder
+}
+
+// dnsRecorder collects the dns events.
+type dnsRecorder struct {
+	mu  sync.Mutex
+	evs []dns.Event
+}
+
+func (r *dnsRecorder) emit(ev *dns.Event) {
+	r.mu.Lock()
+	r.evs = append(r.evs, *ev)
+	r.mu.Unlock()
+}
+
+func (r *dnsRecorder) events() []dns.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]dns.Event(nil), r.evs...)
+}
+
+// newObserver returns an observer with a cache, a set of ECH public names,
+// the configured fronts and its events recorded.
+func newObserver(fronts ...string) (*dns.Observer, *dnsRecorder) {
+	rec := &dnsRecorder{}
+	return dns.NewObserver(dns.ObserverConfig{
+		Cache: dns.NewCache(0, nil), ECHNames: dns.NewECHNames(0, nil),
+		Fronts: dns.NewFronts(fronts), Emit: rec.emit,
+	}), rec
 }
 
 func newDNSEnv(t *testing.T, servers map[netip.Addr]*dnsfake.Server) *dnsEnv {
@@ -110,14 +141,19 @@ func newDNSEnvCfg(t *testing.T, servers map[netip.Addr]*dnsfake.Server, cfg Conf
 		cnt.Load().CountDialError(dst, err)
 	})
 	fwd.SetServers(addrs)
-	relay, err := dns.NewRelay(dns.Config{Forwarder: fwd, ECHNames: dns.NewECHNames(0, nil)})
+	obs, dnsEvs := newObserver()
+	if cfg.Names != nil {
+		obs, dnsEvs = cfg.Names, nil
+	}
+	relay, err := dns.NewRelay(dns.Config{Forwarder: fwd, Observer: obs,
+		OwnerUID: func(proto int, src, dst netip.AddrPort) int32 { return 1051 }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Dialer, cfg.FakeDNS, cfg.DNS = d, fakeDNS, relay
+	cfg.Dialer, cfg.FakeDNS, cfg.DNS, cfg.Names = d, fakeDNS, relay, obs
 	e, rec, _ := newFlowEnv(t, cfg, 10*time.Millisecond)
 	cnt.Store(e.cnt)
-	return &dnsEnv{env: e, rec: rec, dialer: d, fwd: fwd, relay: relay}
+	return &dnsEnv{env: e, rec: rec, dialer: d, fwd: fwd, relay: relay, obs: obs, dnsEvs: dnsEvs}
 }
 
 func startDNS(t *testing.T, h dnsfake.Handler) *dnsfake.Server {
@@ -385,9 +421,9 @@ func echList(t *testing.T, publicName string) []byte {
 
 // TestECHFlowNames: after an HTTPS answer that publishes the ECH public
 // name cover.example, a flow whose ClientHello has ECH with that outer name
-// reports echFront and no domain; with a public name not seen in DNS the
-// outer name becomes the domain as sni_outer (ADR-066, update of
-// 2026-12-03).
+// reports echFront and sniOuter and no domain; with a public name not seen
+// in DNS the outer name becomes the domain as sni_outer, and sniOuter
+// (ADR-075).
 func TestECHFlowNames(t *testing.T) {
 	known := echList(t, "cover.example")
 	srv := startDNS(t, func(q []byte) []byte {
@@ -397,7 +433,7 @@ func TestECHFlowNames(t *testing.T) {
 	if got := e.udpQuery(t, 53, dnsfake.Query(9, "secret.example.org.", dnsmessage.TypeHTTPS), 3*time.Second); got == nil {
 		t.Fatal("no HTTPS answer")
 	}
-	waitFor(t, "ech public name", 3*time.Second, func() bool { return e.relay.IsECHPublicName("cover.example") })
+	waitFor(t, "ech public name", 3*time.Second, func() bool { return e.obs.Front("cover.example") == dns.FrontLearned })
 
 	tcpSrv := echoTCP(t)
 	for _, tc := range []struct {
@@ -431,8 +467,11 @@ func TestECHFlowNames(t *testing.T) {
 			if ev.Meta.ECHFront != "" {
 				m.ECHFront = ev.Meta.ECHFront
 			}
+			if ev.Meta.SNIOuter != "" {
+				m.SNIOuter = ev.Meta.SNIOuter
+			}
 		}
-		if !m.ECH || m.ECHFront != tc.wantFront || m.Domain != tc.wantName || m.DomainSrc != tc.wantSrc || m.ALPN != "h2" {
+		if outer := cmp.Or(tc.wantFront, tc.wantName); m.SNIOuter != outer || !m.ECH || m.ECHFront != tc.wantFront || m.Domain != tc.wantName || m.DomainSrc != tc.wantSrc || m.ALPN != "h2" {
 			t.Errorf("flow meta %+v, want front %q name %q (%s)", m, tc.wantFront, tc.wantName, tc.wantSrc)
 		}
 	}

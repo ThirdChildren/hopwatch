@@ -6,11 +6,14 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"go.uber.org/goleak"
+
+	"github.com/ThirdChildren/hopwatch/engine/internal/dns"
 )
 
 func TestMain(m *testing.M) {
@@ -355,6 +358,9 @@ func FuzzParseConfig(f *testing.F) {
 	f.Add(`{"fakeDns": "10.111.222.2", "dnsUpstream": "dot", "dotServer": {"name": "dns.test", "addrs": ["10.111.222.1", "::ffff:127.0.0.1"]}}`)
 	f.Add(`{"dnsUpstream": "dot", "dotServer": null}`)
 	f.Add(`{"dotServer": {"name": "9.9.9.9", "addrs": []}}`)
+	// echFronts (M1-P5b).
+	f.Add(`{"echFronts": ["Cover.Example", "not a name", "cover.example", "b.example."]}`)
+	f.Add(`{"echFronts": "a.example"}`)
 	f.Fuzz(func(t *testing.T, in string) {
 		cfg, err := ParseConfig(in)
 		if err != nil {
@@ -376,7 +382,58 @@ func FuzzParseConfig(f *testing.F) {
 			t.Fatalf("ApplyUpdate returned an invalid config: %v", verr)
 		}
 		checkRelayable(t, next)
+		if len(cfg.ECHFronts) > MaxECHFronts || !slices.Equal(dns.NormalizeFronts(cfg.ECHFronts), cfg.ECHFronts) ||
+			!slices.Equal(next.ECHFronts, cfg.ECHFronts) {
+			t.Fatalf("echFronts %q not normalised or changed by an update (%q)", cfg.ECHFronts, next.ECHFronts)
+		}
 	})
+}
+
+// TestParseConfigECHFronts: up to 1024 names (ADR-075), kept in lower
+// case without the trailing dot, invalid ones dropped without error,
+// duplicates once; 1025 entries
+// are an error, even if some are invalid; the error does not echo them.
+func TestParseConfigECHFronts(t *testing.T) {
+	got, err := ParseConfig(`{"echFronts": ["Cover.Example", "cover.example", "not a name", "", "1.2.3.4",
+	  "xn--bcher-kva.example", "trailing.example.", "` + strings.Repeat("a", 64) + `.example", "b.example"]}`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := []string{"cover.example", "xn--bcher-kva.example", "trailing.example", "b.example"}; !slices.Equal(got.ECHFronts, want) {
+		t.Errorf("echFronts = %q, want %q", got.ECHFronts, want)
+	}
+	names := make([]string, MaxECHFronts+1)
+	for i := range names {
+		names[i] = strconv.Quote("front-" + strconv.Itoa(i) + ".example")
+	}
+	in := func(n int) string { return `{"echFronts": [` + strings.Join(names[:n], ",") + `]}` }
+	if got, err := ParseConfig(in(MaxECHFronts)); err != nil || len(got.ECHFronts) != MaxECHFronts {
+		t.Errorf("1024 names: %d kept, err %v", len(got.ECHFronts), err)
+	}
+	_, err = ParseConfig(in(MaxECHFronts + 1))
+	if !errors.Is(err, ErrInvalidConfig) || strings.Contains(err.Error(), "front-") {
+		t.Errorf("1025 names: err = %v, want ErrInvalidConfig without the names", err)
+	}
+	names[0] = `"not a name"`
+	if _, err := ParseConfig(in(MaxECHFronts + 1)); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("1025 entries, one invalid: err = %v, want ErrInvalidConfig", err)
+	}
+	for _, bad := range []string{`"a.example"`, `[1]`, `{"a": 1}`} {
+		if _, err := ParseConfig(`{"echFronts": ` + bad + `}`); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("echFronts %s: err = %v, want ErrInvalidConfig", bad, err)
+		}
+	}
+	for _, empty := range []string{`[]`, `null`} {
+		if got, err := ParseConfig(`{"echFronts": ` + empty + `}`); err != nil || len(got.ECHFronts) != 0 {
+			t.Errorf("echFronts %s = (%v, %v), want empty", empty, got.ECHFronts, err)
+		}
+	}
+	// A config built in Go with too many names is invalid too.
+	c := DefaultConfig()
+	c.ECHFronts = make([]string, MaxECHFronts+1)
+	if !errors.Is(c.Validate(), ErrInvalidConfig) {
+		t.Error("Validate accepts 1025 echFronts")
+	}
 }
 
 // checkRelayable: with fakeDns, no accepted DNS server is loopback,

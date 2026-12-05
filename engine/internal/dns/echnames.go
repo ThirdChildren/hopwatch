@@ -3,20 +3,22 @@
 package dns
 
 import (
-	"sync"
 	"time"
 
 	"github.com/ThirdChildren/hopwatch/engine/internal/sniff"
 )
 
-// ECH public names (ADR-066, update of 2026-12-03). The relay collects the
-// public_name of every ECHConfig published in the HTTPS and SVCB records
-// of the answers it forwards. A ClientHello with ECH whose outer
-// server_name is one of them goes to a client-facing server (a CDN front):
-// the name is usually not the destination and the flow reports it as
-// echFront. Usually, not always: the public_name is chosen by the owner of
-// the domain (it may be the domain itself), and an answer of a plain-text
-// resolver can be spoofed.
+// ECH public names (ADR-066, update of 2026-12-03; ADR-072, ADR-075). The
+// engine collects the public_name of every ECHConfig published in the
+// HTTPS and SVCB records of the answers it forwards (relay) or observes
+// (passive, M1-P5b). A ClientHello with ECH whose outer server_name is a
+// known front goes to a client-facing server (a CDN front): the name is
+// usually not the destination and the flow reports it as echFront.
+// Usually, not always: the public_name is chosen by the owner of the
+// domain (it may be the domain itself), and an answer of a plain-text
+// resolver can be spoofed. The known fronts are this set (the names learnt
+// in the run) plus the curated table and the echFronts of the
+// configuration (Fronts, echfronts.go), which never expire.
 
 // Limits of the ECH public names.
 const (
@@ -28,9 +30,9 @@ const (
 	// stays known for max(min(TTL, ECHNameMaxTTL), 60 s) + 1 h. The cap
 	// keeps a forged or careless TTL (up to 2^32-1 s, 136 years) from
 	// pinning a name for the whole run.
-	ECHNameMinTTL = 60 * time.Second
-	ECHNameMaxTTL = 24 * time.Hour
-	ECHNameGrace  = time.Hour
+	ECHNameMinTTL = minTTL
+	ECHNameMaxTTL = maxTTL
+	ECHNameGrace  = ttlGrace
 	// maxECHConfigs bounds the configurations read from one ECHConfigList,
 	// maxNamesPerMessage the public names taken from one DNS message.
 	maxECHConfigs      = 16
@@ -41,24 +43,12 @@ const (
 // and later); configurations of other versions are skipped.
 const echVersion = 0xfe0d
 
-// ECHNames is a bounded set of ECH public names with lazy expiry: no timer,
-// an expired name is dropped when it is looked up or reaches the end of the
-// LRU list. Safe for concurrent use. The zero value is not usable; use
-// NewECHNames.
+// ECHNames is the bounded set of the ECH public names learnt in the run
+// (ADR-072), with lazy expiry: no timer, an expired name is dropped when it
+// is looked up or reaches the end of the LRU list. Safe for concurrent
+// use; a nil *ECHNames is an empty set. Use NewECHNames.
 type ECHNames struct {
-	max int
-	now func() time.Time
-
-	mu    sync.Mutex
-	names map[string]*echName
-	// head is the most recently used name, tail the least.
-	head, tail *echName
-}
-
-type echName struct {
-	name       string
-	expires    time.Time
-	prev, next *echName
+	l *expiringLRU[string, struct{}]
 }
 
 // NewECHNames returns an empty set of at most max names (DefaultMaxECHNames
@@ -67,10 +57,7 @@ func NewECHNames(max int, now func() time.Time) *ECHNames {
 	if max <= 0 {
 		max = DefaultMaxECHNames
 	}
-	if now == nil {
-		now = time.Now
-	}
-	return &ECHNames{max: max, now: now, names: make(map[string]*echName)}
+	return &ECHNames{l: newExpiringLRU[string, struct{}](max, now)}
 }
 
 // Add records name (already validated and in lower case) with the TTL of
@@ -79,26 +66,7 @@ func (s *ECHNames) Add(name string, ttl uint32) {
 	if s == nil || name == "" {
 		return
 	}
-	now := s.now()
-	life := max(min(time.Duration(ttl)*time.Second, ECHNameMaxTTL), ECHNameMinTTL) + ECHNameGrace
-	expires := now.Add(life)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if e, ok := s.names[name]; ok {
-		if expires.After(e.expires) {
-			e.expires = expires
-		}
-		s.moveToFront(e)
-		return
-	}
-	// Room first: expired names at the end of the list, then the least
-	// recently used one.
-	for s.tail != nil && (len(s.names) >= s.max || !now.Before(s.tail.expires)) {
-		s.remove(s.tail)
-	}
-	e := &echName{name: name, expires: expires}
-	s.names[name] = e
-	s.pushFront(e)
+	s.l.put(name, struct{}{}, ttlLife(ttl))
 }
 
 // Contains reports whether name is a known, unexpired ECH public name. A
@@ -107,19 +75,8 @@ func (s *ECHNames) Contains(name string) bool {
 	if s == nil || name == "" {
 		return false
 	}
-	now := s.now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e, ok := s.names[name]
-	if !ok {
-		return false
-	}
-	if !now.Before(e.expires) {
-		s.remove(e)
-		return false
-	}
-	s.moveToFront(e)
-	return true
+	_, ok := s.l.get(name)
+	return ok
 }
 
 // Len returns the number of names held, expired ones not yet dropped
@@ -128,47 +85,7 @@ func (s *ECHNames) Len() int {
 	if s == nil {
 		return 0
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.names)
-}
-
-func (s *ECHNames) pushFront(e *echName) {
-	e.prev, e.next = nil, s.head
-	if s.head != nil {
-		s.head.prev = e
-	}
-	s.head = e
-	if s.tail == nil {
-		s.tail = e
-	}
-}
-
-func (s *ECHNames) unlink(e *echName) {
-	if e.prev != nil {
-		e.prev.next = e.next
-	} else {
-		s.head = e.next
-	}
-	if e.next != nil {
-		e.next.prev = e.prev
-	} else {
-		s.tail = e.prev
-	}
-	e.prev, e.next = nil, nil
-}
-
-func (s *ECHNames) moveToFront(e *echName) {
-	if s.head == e {
-		return
-	}
-	s.unlink(e)
-	s.pushFront(e)
-}
-
-func (s *ECHNames) remove(e *echName) {
-	s.unlink(e)
-	delete(s.names, e.name)
+	return s.l.len()
 }
 
 // ParseECHConfigList calls fn with the public_name of every ECHConfig of

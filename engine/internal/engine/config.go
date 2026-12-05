@@ -42,6 +42,8 @@ const (
 	// MaxDoTAddrs bounds dotServer.addrs; MaxDoTNameLen its name.
 	MaxDoTAddrs   = 4
 	MaxDoTNameLen = 253
+	// MaxECHFronts bounds echFronts (ADR-075).
+	MaxECHFronts = dns.MaxConfiguredFronts
 
 	// maxConfigBytes bounds the configJSON accepted by ParseConfig.
 	maxConfigBytes = 64 << 10
@@ -119,6 +121,12 @@ type Config struct {
 	// of a flow. Range [MinFlowUpdateIntervalMs, MaxFlowUpdateIntervalMs];
 	// changed with UpdateConfig.
 	FlowUpdateIntervalMs int `json:"flowUpdateIntervalMs"`
+	// ECHFronts are the ECH public names learnt in the previous runs
+	// (ADR-075): up to MaxECHFronts names, known ECH fronts for the whole
+	// run (no expiry, never evicted), with the fake DNS off too. Names that
+	// are not valid host names (ADR-067) are dropped by ParseConfig, the
+	// others kept in lower case. Not changed by UpdateConfig.
+	ECHFronts []string `json:"echFronts"`
 }
 
 // DoTServerConfig is the dotServer key: the TLS name of the resolver (its
@@ -171,13 +179,14 @@ func (c Config) Equal(o Config) bool {
 	return c.MTU == o.MTU && c.LogLevel == o.LogLevel && c.BatchIntervalMs == o.BatchIntervalMs &&
 		c.FakeDNS == o.FakeDNS && slices.Equal(c.DNSServers, o.DNSServers) &&
 		c.DNSUpstream == o.DNSUpstream && c.DoTServer.equal(o.DoTServer) && c.DNSFallback == o.DNSFallback &&
-		c.FlowUpdateIntervalMs == o.FlowUpdateIntervalMs
+		c.FlowUpdateIntervalMs == o.FlowUpdateIntervalMs && slices.Equal(c.ECHFronts, o.ECHFronts)
 }
 
 // clone returns a deep copy of c.
 func (c Config) clone() Config {
 	c.DNSServers = slices.Clone(c.DNSServers)
 	c.DoTServer = c.DoTServer.clone()
+	c.ECHFronts = slices.Clone(c.ECHFronts)
 	return c
 }
 
@@ -199,6 +208,12 @@ func ParseConfig(configJSON string) (Config, error) {
 	}
 	cfg.LogLevel = strings.ToLower(strings.TrimSpace(cfg.LogLevel))
 	cfg.DoTServer = cfg.DoTServer.normalized()
+	if len(cfg.ECHFronts) > MaxECHFronts {
+		return Config{}, fmt.Errorf("%w: echFronts has more than %d entries", ErrInvalidConfig, MaxECHFronts)
+	}
+	// Invalid names are dropped, not an error: names stored by an older
+	// app must never keep the VPN from starting (ADR-075).
+	cfg.ECHFronts = dns.NormalizeFronts(cfg.ECHFronts)
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -272,6 +287,9 @@ func (c Config) Validate() error {
 		if _, err := ParseFakeDNS(c.FakeDNS); err != nil {
 			return err
 		}
+	}
+	if len(c.ECHFronts) > MaxECHFronts {
+		return fmt.Errorf("%w: echFronts has more than %d entries", ErrInvalidConfig, MaxECHFronts)
 	}
 	if len(c.DNSServers) > MaxDNSServers {
 		return fmt.Errorf("%w: dnsServers has more than %d entries", ErrInvalidConfig, MaxDNSServers)

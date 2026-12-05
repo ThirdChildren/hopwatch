@@ -245,7 +245,7 @@ func session(t *testing.T, r *Relay, relay net.Conn, gen GenFunc) context.Cancel
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.ServeUDP(life, relay, 10*time.Second, gen)
+		r.ServeUDP(life, relay, 10*time.Second, gen, Peer{})
 	}()
 	t.Cleanup(func() {
 		stop()
@@ -255,9 +255,9 @@ func session(t *testing.T, r *Relay, relay net.Conn, gen GenFunc) context.Cancel
 	return stop
 }
 
-func newRelay(t *testing.T, f Forwarder, ech *ECHNames) *Relay {
+func newRelay(t *testing.T, f Forwarder, obs *Observer) *Relay {
 	t.Helper()
-	r, err := NewRelay(Config{Forwarder: f, ECHNames: ech})
+	r, err := NewRelay(Config{Forwarder: f, Observer: obs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestRelayUDP(t *testing.T) {
 	f := NewNetworkForwarder(d.dialer(), time.Second, nil)
 	f.SetServers([]netip.Addr{srvA})
 	ech := NewECHNames(0, nil)
-	r := newRelay(t, f, ech)
+	r := newRelay(t, f, NewObserver(ObserverConfig{ECHNames: ech}))
 	app, relay := udpPair(t)
 	session(t, r, relay, nil)
 	q := dnsfake.Query(0x1111, "www.example.org.", dnsmessage.TypeHTTPS)
@@ -287,9 +287,9 @@ func TestRelayUDP(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Errorf("app got %x, want %x", got, want)
 	}
-	waitFor(t, "ech name", func() bool { return r.IsECHPublicName("cover.example") })
-	if r.Queries() != 1 || r.Failures() != 0 || r.ECHNamesLen() != 1 {
-		t.Errorf("queries/failures/names = %d/%d/%d", r.Queries(), r.Failures(), r.ECHNamesLen())
+	waitFor(t, "ech name", func() bool { return ech.Contains("cover.example") })
+	if r.Queries() != 1 || r.Failures() != 0 || ech.Len() != 1 {
+		t.Errorf("queries/failures/names = %d/%d/%d", r.Queries(), r.Failures(), ech.Len())
 	}
 }
 
@@ -375,7 +375,7 @@ func TestRelayStopInFlight(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.ServeUDP(life, relay, 10*time.Second, func() context.Context { return life })
+		r.ServeUDP(life, relay, 10*time.Second, func() context.Context { return life }, Peer{})
 	}()
 	q := dnsfake.Query(0x4444, "www.example.org.", dnsmessage.TypeA)
 	if _, err := app.WriteToUDP(q, relay.LocalAddr().(*net.UDPAddr)); err != nil {
@@ -480,7 +480,7 @@ func TestRelayTCP(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.ServeTCP(life, relay, 10*time.Second, func() context.Context { return life })
+		r.ServeTCP(life, relay, 10*time.Second, func() context.Context { return life }, Peer{})
 	}()
 	q1 := dnsfake.Query(1, "a.example.", dnsmessage.TypeA)
 	q2 := dnsfake.Query(2, "b.example.", dnsmessage.TypeA)

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
-	"github.com/ThirdChildren/hopwatch/engine/internal/sniff"
 	"github.com/ThirdChildren/hopwatch/engine/internal/testutil/netpair"
 	"github.com/ThirdChildren/hopwatch/engine/internal/upstream"
 )
@@ -185,61 +184,5 @@ func TestServerFirstNoDelay(t *testing.T) {
 	echoOnce(t, c, []byte("EHLO client.example\r\n"), 1)
 	if m := flowMeta(t, rec); m != (flow.Meta{}) {
 		t.Errorf("server-first flow named: %+v", m)
-	}
-}
-
-// TestNameFlow: priority sni > http > dns > sni_outer; with ECH the outer
-// name is an echFront if it is a known ECH public name, else it only names
-// a flow without a name, as sni_outer (ADR-042, ADR-066 updated on
-// 2026-12-03).
-func TestNameFlow(t *testing.T) {
-	tr := flow.NewTracker(&flowRecorder{}, flow.Options{UpdateInterval: time.Hour})
-	defer tr.Close(flow.ReasonStop)
-	open := func(domain, src string) *flow.Record {
-		return tr.Open(flow.Open{Proto: flow.ProtoTCP, Meta: flow.Meta{Domain: domain, DomainSrc: src}})
-	}
-	isFront := func(name string) bool { return name == "cover.example" }
-	for _, tc := range []struct {
-		name      string
-		dns       string
-		res       sniff.Result
-		want      string
-		wantSrc   string
-		wantTLS   bool
-		wantECH   bool
-		wantALPN  string
-		wantFront string
-	}{
-		{"sni over dns", "dns.example", sniff.Result{Proto: sniff.TLS, Host: "sni.example", ALPN: "h2"}, "sni.example", flow.DomainSNI, true, false, "h2", ""},
-		{"sni without dns", "", sniff.Result{Proto: sniff.TLS, Host: "sni.example"}, "sni.example", flow.DomainSNI, true, false, "", ""},
-		{"no ech, front name is sni", "", sniff.Result{Proto: sniff.TLS, Host: "cover.example"}, "cover.example", flow.DomainSNI, true, false, "", ""},
-		{"ech keeps dns", "dns.example", sniff.Result{Proto: sniff.TLS, Host: "public.example", ECH: true}, "dns.example", flow.DomainDNS, true, true, "", ""},
-		{"ech outer name without dns", "", sniff.Result{Proto: sniff.TLS, Host: "public.example", ECH: true, ALPN: "h3"}, "public.example", flow.DomainSNIOuter, true, true, "h3", ""},
-		{"ech front without dns", "", sniff.Result{Proto: sniff.TLS, Host: "cover.example", ECH: true, ALPN: "h2"}, "", "", true, true, "h2", "cover.example"},
-		{"ech front keeps dns", "dns.example", sniff.Result{Proto: sniff.TLS, Host: "cover.example", ECH: true}, "dns.example", flow.DomainDNS, true, true, "", "cover.example"},
-		{"tls without sni", "dns.example", sniff.Result{Proto: sniff.TLS}, "dns.example", flow.DomainDNS, true, false, "", ""},
-		{"http over dns", "dns.example", sniff.Result{Proto: sniff.HTTP, Host: "http.example"}, "http.example", flow.DomainHTTP, false, false, "", ""},
-		{"http without host", "dns.example", sniff.Result{Proto: sniff.HTTP}, "dns.example", flow.DomainDNS, false, false, "", ""},
-		{"unknown", "", sniff.Result{}, "", "", false, false, "", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			src := ""
-			if tc.dns != "" {
-				src = flow.DomainDNS
-			}
-			r := open(tc.dns, src)
-			nameFlow(r, tc.res, isFront)
-			m := r.Meta()
-			if m.Domain != tc.want || m.DomainSrc != tc.wantSrc || m.HasTLS != tc.wantTLS || m.ECH != tc.wantECH ||
-				m.ALPN != tc.wantALPN || m.ECHFront != tc.wantFront {
-				t.Fatalf("meta %+v", m)
-			}
-		})
-	}
-	// Without the relay (fake DNS off) no name is a known front.
-	r := open("", "")
-	nameFlow(r, sniff.Result{Proto: sniff.TLS, Host: "cover.example", ECH: true}, nil)
-	if m := r.Meta(); m.DomainSrc != flow.DomainSNIOuter || m.ECHFront != "" {
-		t.Fatalf("meta without relay %+v", m)
 	}
 }

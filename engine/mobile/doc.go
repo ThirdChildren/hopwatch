@@ -90,8 +90,13 @@
 //
 //	[{"t":"flow_open","id":1842,"ts":1764150000123,"proto":6,
 //	  "src":"10.111.222.1:48211","dst":"203.0.113.53:443","uid":10234,
-//	  "domainSrc":"none"},
-//	 {"t":"flow_update","id":1842,"ts":1764150006200,"up":5120,"down":20480},
+//	  "domain":"www.example.org","domainSrc":"dns","dnsName":"www.example.org"},
+//	 {"t":"flow_update","id":1842,"ts":1764150006200,"up":5120,"down":20480,
+//	  "alpn":"h2","ech":true,"domain":"public.example","domainSrc":"sni_outer",
+//	  "sniOuter":"public.example"},
+//	 {"t":"dns","ts":1764150000100,"qname":"www.example.org","qtype":"A","rcode":0,
+//	  "answers":["edge.cdn.example","203.0.113.53"],"ttl":60,"uid":1051,
+//	  "via":"fake","upstream":"dot","origin":"resolver","ms":23},
 //	 {"t":"flow_close","id":1842,"ts":1764150030000,"up":6144,"down":40960,"reason":"fin"},
 //	 {"t":"flow_close","id":1843,"ts":1764150031001,"up":0,"down":0,
 //	  "reason":"dial_failed","err":"unreachable"},
@@ -107,19 +112,45 @@
 // location of the destination: fields omitted when unknown, acc "country"
 // or "none"; a private or special destination has {"acc":"none"} without
 // lookup, and geo is absent when no database is loaded. domain and
-// domainSrc (sni, http, dns, sni_outer or none) name the destination; alpn
-// and ech come from the TLS ClientHello. With ech true the outer
-// server_name is either echFront (a known ECH public name: the
-// client-facing server, usually not the destination, since the public
-// name is chosen by the domain owner and plain-text DNS can be spoofed)
-// or, if the flow has no
-// other name, the domain with domainSrc sni_outer (uncertain). flow_update
+// domainSrc (sni, http, sni_outer, dns or none, in this order of
+// priority) name the destination; alpn and ech come from the TLS
+// ClientHello. dnsName is the name asked to the DNS for the destination
+// address (IP->name cache), even when another source names the flow; a
+// name found only after flow_open comes in flow_update and becomes the
+// domain only if the flow has none. With ech true the outer server_name
+// is always in sniOuter; if it is a known ECH front (curated table of the
+// engine, public names of the DNS answers of the run, echFronts of the
+// configuration) it is also echFront (the client-facing server, usually
+// not the destination) and the domain is left alone; otherwise it becomes
+// the domain with domainSrc sni_outer, over a DNS name (with GREASE ECH,
+// the common case, it is the real name). A front learnt from DNS answers
+// that is the dnsName of the flow names it as sni_outer. flow_update
 // carries absolute counters (payload bytes, up = app to
 // upstream), only for flows with new bytes or metadata, at most once per
 // flowUpdateIntervalMs; a single timer serves all flows and does not run
 // while no flow changes. flow_close carries the final counters and reason:
 // fin, rst, idle, network_change, stop, error or dial_failed (with err =
 // refused, timeout, unreachable, permission, other or protect).
+//
+// dns reports a DNS response: one per answer of the fake DNS (via fake,
+// uid of the query socket, usually netd's, -1 if unknown) and one per
+// response observed on a UDP/53 flow of an app towards another server
+// (via passive, with flowId and the uid of the flow). qname (lower case,
+// no trailing dot) and qtype ("A", "AAAA", "HTTPS", ... or "TYPE<n>") are
+// the question; answers the addresses and CNAME targets of the answer
+// section, in order, at most 16; ech the ECH public names of its HTTPS
+// and SVCB records, at most 16, omitted when none; ttl the smallest TTL
+// of the answer section, omitted when empty. origin is resolver (the
+// response of a resolver, rcode as received, NXDOMAIN of a filtering
+// resolver included; with via fake, upstream is network, dot or
+// fallback) or engine (a SERVFAIL built by the engine, rcode 2, with err:
+// overload, no_servers, or the class of the last failure as in
+// dns_upstream, never an upstream). ms is the time from the query to the
+// answer written to the app, failover to other servers included (for a
+// passive response, from the matching query; omitted if none was seen).
+// A truncated UDP answer of the fake DNS (TC) gives no event: the event
+// comes from the TCP retry. Queries and responses without a question that
+// parses give no event (Stats dnsMalformed).
 //
 // dns_upstream reports a change of the DoT upstream (Stats.dotState: off,
 // idle, ok, failing), never one event per query and none at Start; err,

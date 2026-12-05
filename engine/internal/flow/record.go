@@ -33,15 +33,19 @@ const (
 	ReasonDialFailed    Reason = "dial_failed"    // upstream dial failed (with an err class)
 )
 
-// Domain sources, in increasing order of priority (ADR-042, ADR-066: sni >
-// http > dns > sni_outer). "quic" arrives in M2.
+// Domain sources, in increasing order of priority (ADR-042, ADR-075: sni >
+// http > sni_outer > dns). "quic" arrives in M2.
 const (
 	DomainNone = "none"
+	// DomainDNS is the name of the IP->name cache for the destination: a
+	// name deduced from the address (another site of a CDN may share it),
+	// replaced by any name the flow itself carries.
+	DomainDNS = "dns"
 	// DomainSNIOuter is the outer server_name of a ClientHello with ECH
-	// that is not a known ECH public name: an uncertain name (with GREASE
-	// ECH it is usually the real one), replaced by any other source.
+	// that is not a known ECH front: with GREASE ECH (the common case) it
+	// is the real name, with a real ECH towards an unknown front it is the
+	// front. It wins over the DNS name (ADR-075).
 	DomainSNIOuter = "sni_outer"
-	DomainDNS      = "dns"
 	DomainHTTP     = "http"
 	DomainSNI      = "sni"
 )
@@ -54,9 +58,9 @@ func domainRank(src string) int {
 		return 4
 	case DomainHTTP:
 		return 3
-	case DomainDNS:
-		return 2
 	case DomainSNIOuter:
+		return 2
+	case DomainDNS:
 		return 1
 	default:
 		return 0
@@ -85,11 +89,18 @@ type Meta struct {
 	ECH    bool
 	HasTLS bool
 	// ECHFront is the outer server_name of a ClientHello with ECH when it
-	// is a known ECH public name (ADR-066, update of 2026-12-03): the name
-	// of the client-facing server, usually not the destination (the
-	// public_name is chosen by the owner of the domain, and a plain-text
-	// DNS answer can be spoofed). Empty if unset.
+	// is a known ECH front (ADR-066, ADR-075): the name of the
+	// client-facing server, usually not the destination (the public_name
+	// is chosen by the owner of the domain, and a plain-text DNS answer
+	// can be spoofed). Empty if unset.
 	ECHFront string
+	// SNIOuter is the outer server_name of a ClientHello with ECH, kept
+	// whatever it became (domain or echFront, ADR-075). Empty if unset.
+	SNIOuter string
+	// DNSName is the name of the IP->name cache for the destination, kept
+	// even when the domain comes from another source (ADR-075). Empty if
+	// unset.
+	DNSName string
 	// Geo is set at open (P6).
 	Geo *Geo
 }
@@ -104,6 +115,12 @@ func (m *Meta) mergeInto(dst *Meta) {
 	}
 	if m.ECHFront != "" {
 		dst.ECHFront = m.ECHFront
+	}
+	if m.SNIOuter != "" {
+		dst.SNIOuter = m.SNIOuter
+	}
+	if m.DNSName != "" {
+		dst.DNSName = m.DNSName
 	}
 	if m.Geo != nil {
 		dst.Geo = m.Geo
@@ -175,8 +192,9 @@ func (r *Record) markDirty() {
 }
 
 // SetDomain names the destination. A name from a source of lower priority
-// than the current one is ignored (sni > http > dns > sni_outer). It returns true if
-// the name changed; the change is reported by the next flow_update.
+// than the current one is ignored (sni > http > sni_outer > dns). It
+// returns true if the name changed; the change is reported by the next
+// flow_update.
 func (r *Record) SetDomain(domain, src string) bool {
 	if r == nil || domain == "" || domainRank(src) == 0 {
 		return false
@@ -213,18 +231,55 @@ func (r *Record) SetTLS(alpn string, ech bool) {
 	}
 }
 
-// SetECHFront records the ECH public name the flow went through
+// SetECHFront records the ECH front the flow went through
 // (Meta.ECHFront); reported by the next flow_update. It does not touch the
 // domain.
 func (r *Record) SetECHFront(name string) {
+	r.setString(name, func(m *Meta) *string { return &m.ECHFront })
+}
+
+// SetSNIOuter records the outer server_name of a ClientHello with ECH
+// (Meta.SNIOuter); reported by the next flow_update. It does not touch the
+// domain.
+func (r *Record) SetSNIOuter(name string) {
+	r.setString(name, func(m *Meta) *string { return &m.SNIOuter })
+}
+
+// SetDNSName records the name of the IP->name cache for the destination
+// (Meta.DNSName) and makes it the domain, with source dns, if the flow has
+// no name yet (ADR-075). Reported by the next flow_update.
+func (r *Record) SetDNSName(name string) {
 	if r == nil || name == "" {
 		return
 	}
 	r.mu.Lock()
-	changed := !r.closed && r.meta.ECHFront != name
+	changed := false
+	if !r.closed && r.meta.DNSName != name {
+		r.meta.DNSName, r.metaDelta.DNSName = name, name
+		changed = true
+	}
+	if !r.closed && r.meta.DomainSrc == "" {
+		r.meta.Domain, r.meta.DomainSrc = name, DomainDNS
+		r.metaDelta.Domain, r.metaDelta.DomainSrc = name, DomainDNS
+		changed = true
+	}
+	r.mu.Unlock()
 	if changed {
-		r.meta.ECHFront = name
-		r.metaDelta.ECHFront = name
+		r.forceDirty()
+	}
+}
+
+// setString sets the metadata string selected by field to v (not empty);
+// reported by the next flow_update.
+func (r *Record) setString(v string, field func(*Meta) *string) {
+	if r == nil || v == "" {
+		return
+	}
+	r.mu.Lock()
+	changed := !r.closed && *field(&r.meta) != v
+	if changed {
+		*field(&r.meta) = v
+		*field(&r.metaDelta) = v
 	}
 	r.mu.Unlock()
 	if changed {

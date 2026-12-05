@@ -76,9 +76,15 @@ type Config struct {
 	// The zero value turns interception off: DNS is then forwarded like
 	// any other traffic.
 	FakeDNS netip.Addr
-	// DNS answers the queries to FakeDNS on port 53 and knows the ECH
-	// public names (ADR-066). Required with FakeDNS.
+	// DNS answers the queries to FakeDNS on port 53. Required with
+	// FakeDNS.
 	DNS *dns.Relay
+	// Names is the observer of the DNS responses (M1-P5b): its IP->name
+	// cache names the flows (dnsName, domain with source dns), it knows
+	// the ECH fronts (ADR-075) and it examines the responses of the UDP
+	// flows to port 53 of other servers (passive observation, ADR-039
+	// point 4). Nil: none of these.
+	Names *dns.Observer
 	// UIDTimeout bounds the wait for OwnerUID once the TCP dial is done;
 	// after it the flow goes on with UID -1 (ADR-064). Default
 	// DefaultUIDTimeout.

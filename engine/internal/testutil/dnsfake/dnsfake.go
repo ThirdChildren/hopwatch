@@ -258,6 +258,37 @@ func A(name string, ttl uint32, a netip.Addr) dnsmessage.Resource {
 	}
 }
 
+// AAAA returns an AAAA record.
+func AAAA(name string, ttl uint32, a netip.Addr) dnsmessage.Resource {
+	return dnsmessage.Resource{
+		Header: dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(name), Class: dnsmessage.ClassINET, TTL: ttl},
+		Body:   &dnsmessage.AAAAResource{AAAA: a.As16()},
+	}
+}
+
+// CNAME returns a CNAME record from name to target.
+func CNAME(name string, ttl uint32, target string) dnsmessage.Resource {
+	return dnsmessage.Resource{
+		Header: dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(name), Class: dnsmessage.ClassINET, TTL: ttl},
+		Body:   &dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(target)},
+	}
+}
+
+// WithRCode returns a copy of msg (at least 4 bytes) with the response
+// code rcode (0 to 15).
+func WithRCode(msg []byte, rcode int) []byte {
+	out := append([]byte(nil), msg...)
+	out[3] = out[3]&0xf0 | byte(rcode&0x0f)
+	return out
+}
+
+// WithTC returns a copy of msg (at least 4 bytes) with the TC bit set.
+func WithTC(msg []byte) []byte {
+	out := append([]byte(nil), msg...)
+	out[2] |= 0x02
+	return out
+}
+
 // ECHVersion is the ECHConfig version of RFC 9849.
 const ECHVersion = 0xfe0d
 

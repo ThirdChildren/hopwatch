@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ThirdChildren/hopwatch/engine/internal/dns"
 	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 )
 
@@ -297,6 +298,33 @@ func TestBatcherDropsAfterClose(t *testing.T) {
 	b.emitError(CodePanic, true, "late")
 	if b.pending() != 0 || len(s.all()) != 0 {
 		t.Error("events accepted after close")
+	}
+}
+
+// TestBatcherDNSEvents: dns events are queued like flow events: never
+// blocking, dropped and counted with the queue full, dropped after close.
+func TestBatcherDNSEvents(t *testing.T) {
+	s := &gateSink{gate: make(chan struct{}), entered: make(chan struct{}, 1)}
+	b := newBatcher(s, 10*time.Millisecond, quietLog())
+	ev := &dns.Event{Ts: 1, QName: "www.example.org", QType: "A", UID: -1, Via: dns.ViaFake, Origin: dns.OriginResolver}
+	b.emitDNS(ev)
+	<-s.entered
+	start := time.Now()
+	for range MaxPendingEvents + 3 {
+		b.emitDNS(ev)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("emitDNS took %v with a blocked sink", d)
+	}
+	if got := b.droppedTotal(); got != 3 {
+		t.Errorf("dropped = %d, want 3", got)
+	}
+	close(s.gate)
+	b.close()
+	b.emitDNS(ev)
+	evs := s.all()
+	if len(evs) != 1+MaxPendingEvents+1 || evs[0]["t"] != "dns" || evs[0]["qname"] != "www.example.org" {
+		t.Errorf("%d events, first %v", len(evs), evs[0])
 	}
 }
 

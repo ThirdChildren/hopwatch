@@ -72,6 +72,20 @@ type Stats struct {
 	DoTHandshakes int64  `json:"dotHandshakes"`
 	DNSFallbacks  int64  `json:"dnsFallbacks"`
 
+	// Added in M1-P5b (api.2). DNSCacheEntries is the size of the IP->name
+	// cache (at most 16384); DNSOverload counts the queries of the fake
+	// DNS answered with SERVFAIL at once because 64 were in flight (a part
+	// of DNSFailures); DNSMalformed the exchanges without a question that
+	// can be parsed (queries to the fake DNS, relayed all the same, and
+	// responses, forwarded or observed, that produce no dns event), each
+	// once; DNSPassive the responses observed on the UDP/53 flows of the
+	// apps towards other servers. ECHPublicNames now also counts the names
+	// of the passive responses, with the fake DNS off too.
+	DNSCacheEntries int64 `json:"dnsCacheEntries"`
+	DNSOverload     int64 `json:"dnsOverload"`
+	DNSMalformed    int64 `json:"dnsMalformed"`
+	DNSPassive      int64 `json:"dnsPassive"`
+
 	// Added in M1-P6 (api.2): which GeoIP databases are loaded in the
 	// process registry, also while the engine is stopped.
 	Geo GeoLoaded `json:"geo"`

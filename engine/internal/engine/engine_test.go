@@ -477,7 +477,8 @@ var (
 )
 
 // TestWarnLogsHaveNoAddresses: at warn and above the logs never contain IP
-// addresses (ports and domains only appear next to them, at debug level).
+// addresses nor the names asked to the fake DNS (M1-P5b): ports and
+// domains only appear next to them, at debug level.
 func TestWarnLogsHaveNoAddresses(t *testing.T) {
 	ts, _ := echoServers(t)
 	ctrl := &fakeController{}
@@ -520,7 +521,7 @@ func TestWarnLogsHaveNoAddresses(t *testing.T) {
 		if !strings.Contains(line, "level=WARN") && !strings.Contains(line, "level=ERROR") {
 			continue
 		}
-		if ipv4RE.MatchString(line) || ipv6RE.MatchString(line) || strings.Contains(line, "dst=") {
+		if ipv4RE.MatchString(line) || ipv6RE.MatchString(line) || strings.Contains(line, "dst=") || strings.Contains(line, "example.org") {
 			t.Errorf("warn/error log line leaks an address: %s", line)
 		}
 	}

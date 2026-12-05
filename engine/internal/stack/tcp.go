@@ -17,6 +17,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/waiter"
 
+	"github.com/ThirdChildren/hopwatch/engine/internal/dns"
 	"github.com/ThirdChildren/hopwatch/engine/internal/flow"
 	"github.com/ThirdChildren/hopwatch/engine/internal/sniff"
 )
@@ -69,6 +70,7 @@ func (st *Stack) handleTCP(r *tcp.ForwarderRequest) {
 	defer st.recoverFlow("tcp", nil)
 
 	open := flow.Open{Proto: flow.ProtoTCP, Src: source(id), Dst: destination(id), Start: st.cfg.Flows.Now()}
+	open.Meta = st.dnsMeta(open.Dst)
 	uid := st.lookupUID(open)
 	ctx, cancel := context.WithTimeout(gen, st.cfg.TCPDialTimeout)
 	up, err := st.cfg.Dialer.DialTCP(ctx, open.Dst)
@@ -180,18 +182,35 @@ func (f *tcpFlow) observe(sn *sniff.Sniffer, p []byte) (more bool) {
 	if !sn.Feed(p) {
 		return true
 	}
-	nameFlow(f.rec, sn.Result(), f.st.isECHFront)
+	nameFlow(f.rec, sn.Result(), f.st.cfg.Names)
 	return false
 }
 
-// nameFlow reports a sniffer outcome on the flow record (ADR-042): ALPN
-// and ECH for a ClientHello, the name with priority sni > http > dns >
-// sni_outer. With ECH the outer server_name is not the name of the
-// destination for sure (ADR-066, update of 2026-12-03): if isECHFront knows
-// it as an ECH public name it is reported as echFront (usually not the
-// destination) and the domain is left alone; otherwise it names the flow as sni_outer (uncertain: with
-// GREASE ECH it is the real name), only if the flow has no other name.
-func nameFlow(rec *flow.Record, res sniff.Result, isECHFront func(string) bool) {
+// nameFlow reports a sniffer outcome on the flow record (ADR-042,
+// ADR-075). First, a flow that had no name of the IP->name cache at open
+// looks it up again (the answer may have come after the SYN): it goes to
+// dnsName, and becomes the domain only if the flow has none. Then ALPN and
+// ECH for a ClientHello, and the name with priority sni > http > sni_outer
+// > dns. With ECH the outer server_name is always kept as sniOuter; if it
+// is a known ECH front it is reported as echFront (usually not the
+// destination) and the domain is left alone, otherwise it names the flow
+// as sni_outer, over a name of the DNS (with GREASE ECH, the common case,
+// it is the real name, while the DNS name is deduced from the address).
+// A front learnt from DNS answers that is the DNS name of the destination
+// itself does not hide another name: it names the flow as sni_outer
+// (finding 44 of docs/plans/M1.md §13, ADR-081). names may be nil
+// (the curated fronts are still known).
+func nameFlow(rec *flow.Record, res sniff.Result, names *dns.Observer) {
+	if rec == nil {
+		return
+	}
+	m := rec.Meta()
+	if m.DNSName == "" {
+		if name := names.Lookup(rec.Dst.Addr()); name != "" {
+			rec.SetDNSName(name)
+			m.DNSName = name
+		}
+	}
 	switch res.Proto {
 	case sniff.TLS:
 		rec.SetTLS(res.ALPN, res.ECH)
@@ -199,11 +218,14 @@ func nameFlow(rec *flow.Record, res sniff.Result, isECHFront func(string) bool) 
 		case res.Host == "":
 		case !res.ECH:
 			rec.SetDomain(res.Host, flow.DomainSNI)
-		case isECHFront != nil && isECHFront(res.Host):
-			rec.SetECHFront(res.Host)
 		default:
-			// The lowest priority: any name already set wins.
-			rec.SetDomain(res.Host, flow.DomainSNIOuter)
+			rec.SetSNIOuter(res.Host)
+			switch kind := names.Front(res.Host); {
+			case kind == dns.FrontCurated, kind == dns.FrontLearned && res.Host != m.DNSName:
+				rec.SetECHFront(res.Host)
+			default:
+				rec.SetDomain(res.Host, flow.DomainSNIOuter)
+			}
 		}
 	case sniff.HTTP:
 		if res.Host != "" {

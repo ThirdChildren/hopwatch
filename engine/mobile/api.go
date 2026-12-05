@@ -62,7 +62,7 @@ type EventSink interface {
 //	 "fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1", "fe80::1%wlan0"],
 //	 "dnsUpstream": "dot", "dnsFallback": "none",
 //	 "dotServer": {"name": "dns.quad9.net", "addrs": ["9.9.9.9", "2620:fe::fe"]},
-//	 "flowUpdateIntervalMs": 5000}
+//	 "flowUpdateIntervalMs": 5000, "echFronts": ["cover.example"]}
 //
 // mtu must be in [1280, 9000], logLevel one of debug, info, warn, error,
 // batchIntervalMs in [50, 10000] and flowUpdateIntervalMs in [1000, 60000].
@@ -77,7 +77,11 @@ type EventSink interface {
 // case-insensitive) and 1 to 4 IP literals, never loopback nor, with
 // fakeDns, fakeDns or an address of its /30. dnsFallback is "none"
 // (default: a query that fails over DoT gets SERVFAIL, never clear text)
-// or "network" (it goes in clear text to dnsServers).
+// or "network" (it goes in clear text to dnsServers). echFronts holds up
+// to 1024 ECH public names learnt in the previous runs (more is an error):
+// for the whole run they are known ECH fronts (echFront of the flows),
+// like the curated table of the engine, also with fakeDns off; names that
+// are not valid host names are ignored, the others taken in lower case.
 //
 // If the TUN fails later (read or write error), the engine emits a fatal
 // engine_error event and stops by itself: IsRunning then returns false. The
@@ -262,6 +266,7 @@ func LookupGeo(ipsJSON string) (out string) {
 //	 "dnsQueries":310,"dnsFailures":1,"dnsRejected":2,"echPublicNames":12,
 //	 "udpFailedDropped":19,"udpNegEntries":1,
 //	 "dotState":"ok","dotQueries":305,"dotFailures":0,"dotHandshakes":4,"dnsFallbacks":0,
+//	 "dnsCacheEntries":2048,"dnsOverload":0,"dnsMalformed":0,"dnsPassive":3,
 //	 "geo":{"country":true,"asn":true}}
 //
 // dialErrors counts the failed upstream dials other than protection
@@ -280,8 +285,16 @@ func LookupGeo(ipsJSON string) (out string) {
 // dnsFailures those answered with a SERVFAIL built by the engine,
 // dnsRejected the TCP connections reset and UDP datagrams dropped towards
 // the fake DNS on ports other than 53 (and the TCP connections to port 53
-// beyond 64 at a time), echPublicNames the ECH public names
-// currently known. udpFailedDropped counts the UDP datagrams dropped
+// beyond 64 at a time), echPublicNames the ECH public names learnt in
+// this run from the answers of the fake DNS and from the observed ones (at
+// most 1024; the curated table and echFronts are not counted).
+// dnsCacheEntries is the size of the IP->name cache (at most 16384),
+// dnsOverload the queries answered with SERVFAIL at once because 64 were
+// in flight (a part of dnsFailures), dnsMalformed the DNS exchanges
+// without a question that parses (queries to the fake DNS, relayed all
+// the same, and responses that produce no dns event), each once, and
+// dnsPassive the responses observed on the UDP/53 flows of the apps
+// towards other servers. udpFailedDropped counts the UDP datagrams dropped
 // without a new dial because the last dial of their 5-tuple failed (one
 // dial_failed flow per 5-tuple, retried with a backoff from 1 s to 30 s),
 // udpNegEntries the 5-tuples currently waiting for such a retry.
