@@ -540,7 +540,9 @@ func (f *DoTForwarder) forwardTo(ctx context.Context, srv *dotServer, query []by
 		go f.tryAddr(actx, srv, (start+k)%n, k, query, results, &wg)
 	}
 	// The stagger timer of the newest attempt; an older one that fired
-	// late is recognised by its generation.
+	// late is recognised by its generation. It is armed before the attempt
+	// is launched, so it exists as soon as the attempt can be observed
+	// (a connection accepted by the server).
 	staggered := make(chan int, n+1)
 	var st stopper
 	gen := 0
@@ -549,7 +551,7 @@ func (f *DoTForwarder) forwardTo(ctx context.Context, srv *dotServer, query []by
 			st.Stop()
 			st = nil
 		}
-		if launched < n {
+		if launched+1 < n {
 			gen++
 			g := gen
 			st = f.clock.AfterFunc(f.stagger, func() { staggered <- g })
@@ -569,8 +571,8 @@ func (f *DoTForwarder) forwardTo(ctx context.Context, srv *dotServer, query []by
 		return false
 	}
 
-	launch()
 	arm()
+	launch()
 	var lastErr error
 	var lastAnswer []byte
 	answers := 0
@@ -603,8 +605,8 @@ loop:
 				return r.resp, nil
 			}
 			if ctx.Err() == nil && launched < n {
-				launch()
 				arm()
+				launch()
 				continue
 			}
 			if pending == 0 {
@@ -612,8 +614,8 @@ loop:
 			}
 		case g := <-staggered:
 			if g == gen && launched < n && !anySent() {
-				launch()
 				arm()
+				launch()
 			}
 		case <-ctx.Done():
 			break loop
