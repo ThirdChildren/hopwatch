@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import dev.hopwatch.core.data.apps.AndroidPackageSource
 import dev.hopwatch.core.data.apps.AppResolver
 import dev.hopwatch.core.data.context.AndroidUsageEventSource
@@ -14,6 +16,7 @@ import dev.hopwatch.core.data.db.HopDatabase
 import dev.hopwatch.core.data.ech.EchFronts
 import dev.hopwatch.core.data.ingest.EventIngestor
 import dev.hopwatch.core.data.ingest.RoomIngestStore
+import dev.hopwatch.core.data.repo.AppIcons
 import dev.hopwatch.core.data.repo.FlowRepository
 import dev.hopwatch.core.data.retention.Retention
 import dev.hopwatch.core.data.retention.RoomRetentionStore
@@ -27,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.roundToInt
 
 class HopWatchApplication : Application() {
     lateinit var graph: AppGraph
@@ -92,6 +96,15 @@ class AppGraph(
         )
     val flowRepository: FlowRepository = FlowRepository(database)
 
+    /** App icons of the connection lists, loaded on IO, LRU cache (P9a). */
+    val appIcons: AppIcons<ImageBitmap> =
+        AppIcons(
+            load = { packageName ->
+                val sizePx = (APP_ICON_DP * application.resources.displayMetrics.density).roundToInt()
+                AppIcons.loadBitmap(application.packageManager, packageName, sizePx)?.asImageBitmap()
+            },
+        )
+
     /** `echFronts` of the engine config, read at every VPN start (ADR-075). */
     val echFronts: EchFronts =
         EchFronts(EchFronts.source(database), retentionDays = { settings.current().retentionDays })
@@ -118,6 +131,11 @@ class AppGraph(
     fun databaseBytes(): Long {
         val main = application.getDatabasePath(HopDatabase.FILE_NAME)
         return listOf(main, File(main.path + "-wal"), File(main.path + "-shm")).sumOf { it.length() }
+    }
+
+    private companion object {
+        /** Size of the app icons in the lists. */
+        const val APP_ICON_DP = 40
     }
 
     // Called on the ingestor's writer, when the engine is already loaded.

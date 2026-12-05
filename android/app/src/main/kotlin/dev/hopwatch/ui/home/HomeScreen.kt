@@ -47,6 +47,7 @@ fun HomeRoute(
     viewModel: HomeViewModel,
     onOpenAbout: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenConnections: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -61,6 +62,7 @@ fun HomeRoute(
                 onLocalNetworkRationaleAnswered = viewModel::onLocalNetworkRationaleAnswered,
                 onOpenAbout = onOpenAbout,
                 onOpenSettings = onOpenSettings,
+                onOpenConnections = onOpenConnections,
             ),
         modifier = modifier,
     )
@@ -75,6 +77,7 @@ data class HomeActions(
     val onLocalNetworkRationaleAnswered: (proceed: Boolean) -> Unit = {},
     val onOpenAbout: () -> Unit = {},
     val onOpenSettings: () -> Unit = {},
+    val onOpenConnections: () -> Unit = {},
 )
 
 @Composable
@@ -104,6 +107,9 @@ fun HomeScreen(
             )
             VpnCard(state = state, actions = actions)
             state.stats?.let { StatsCard(stats = it) }
+            OutlinedButton(onClick = actions.onOpenConnections, modifier = Modifier.fillMaxWidth()) {
+                Text(text = stringResource(R.string.home_connections))
+            }
             EngineCard(status = state.engine)
             LimitsCard()
             TextButton(onClick = actions.onOpenSettings) {

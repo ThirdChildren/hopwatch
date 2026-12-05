@@ -24,6 +24,23 @@ interface DnsQueryDao {
         uid: Int,
     ): Int
 
+    /**
+     * Answers in [fromTs, toTs] whose `answers` JSON contains [needle] (a
+     * JSON string literal, quotes included), newest first. `instr`, not
+     * `LIKE`: no wildcard in an address can widen the match. The `ts` index
+     * bounds the scan; callers check the decoded answers for an exact match.
+     */
+    @Query(
+        "SELECT * FROM dns_queries WHERE ts >= :fromTs AND ts <= :toTs AND instr(answers, :needle) > 0 " +
+            "ORDER BY ts DESC, id DESC LIMIT :limit",
+    )
+    suspend fun answersContaining(
+        fromTs: Long,
+        toTs: Long,
+        needle: String,
+        limit: Int,
+    ): List<DnsQueryEntity>
+
     @Query(
         """
         SELECT

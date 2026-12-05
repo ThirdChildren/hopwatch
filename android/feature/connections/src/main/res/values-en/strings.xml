@@ -1,4 +1,141 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- English translations of :feature:connections. -->
-<resources />
+<resources>
+    <!-- Lists -->
+    <string name="connections_title">Connections</string>
+    <string name="connections_back">Back</string>
+    <string name="connections_tab_live">Live</string>
+    <string name="connections_tab_history">History</string>
+    <string name="connections_live_hint">Connections open now, newest first.</string>
+    <string name="connections_history_hint">Last 24 hours, newest first. Failed connection attempts are hidden.</string>
+    <string name="connections_loading">Loading…</string>
+    <string name="connections_live_empty">No open connections. Connections show up here while the HopWatch VPN is on.</string>
+    <string name="connections_history_empty">No connections in the last 24 hours.</string>
+    <string name="connections_history_error">The connection history could not be read.</string>
+    <string name="connections_unknown_app">Unknown app</string>
+    <string name="connections_uid_app">UID %1$d</string>
+    <string name="connections_name_encrypted">Encrypted name (ECH)</string>
+    <string name="connections_name_uncertain">uncertain</string>
+    <string name="connections_other_dns_name">another name from DNS</string>
+    <string name="connections_screen_off">Screen off</string>
+    <string name="connections_failed">failed attempt</string>
+    <string name="connections_proto_other">IP %1$d</string>
+    <string name="connections_traffic_description">Sent %1$s, received %2$s</string>
+    <string name="connections_duration_seconds">%1$d s</string>
+    <string name="connections_duration_minutes">%1$d min</string>
+    <string name="connections_duration_minutes_seconds">%1$d min %2$d s</string>
+    <string name="connections_duration_hours">%1$d h %2$d min</string>
+    <string name="connections_duration_days">%1$d d %2$d h</string>
+
+    <!-- Flow detail -->
+    <string name="flow_detail_title">Connection details</string>
+    <string name="flow_detail_not_found">Connection not found: it may have been deleted by data retention.</string>
+    <string name="flow_detail_section_name">Name</string>
+    <string name="flow_detail_section_app">App</string>
+    <string name="flow_detail_section_connection">Connection</string>
+    <string name="flow_detail_section_traffic">Traffic and times</string>
+    <string name="flow_detail_section_context">Context</string>
+    <string name="flow_detail_section_session">VPN session</string>
+    <string name="flow_detail_section_dns">Related DNS queries</string>
+    <string name="flow_detail_dns_hint">DNS answers that contained this address in the 30 seconds before the connection opened.</string>
+    <string name="flow_detail_dns_empty">No DNS answer with this address in the 30 seconds before the connection opened.</string>
+    <string name="flow_detail_no_name">No name: HopWatch only knows the IP address.</string>
+    <string name="flow_detail_candidates">The names do not match: HopWatch shows all of them, each with its source.</string>
+    <string name="flow_detail_unknown_app_text">Android did not tell which app opened this connection.</string>
+
+    <string name="flow_detail_source_tls">from the connection (TLS)</string>
+    <string name="flow_detail_source_http">from the connection (HTTP)</string>
+    <string name="flow_detail_source_ech_outer">from the connection (ECH, in the clear)</string>
+    <string name="flow_detail_source_dns">from DNS</string>
+    <string name="flow_detail_source_ech_front">ECH front</string>
+    <string name="flow_detail_source_other">unknown source</string>
+    <string name="flow_detail_explain_uncertain">Uncertain name. It is the name sent in the clear by a connection with ECH (Encrypted Client Hello). It is usually the real one: the app did not have the site\'s ECH key and sent the name without encrypting it. Sometimes it is instead the front server of a CDN. HopWatch cannot check it.</string>
+    <string name="flow_detail_explain_front">ECH front: %1$s. It is usually the server that receives the connection on behalf of the site, whose name travels encrypted.</string>
+    <string name="flow_detail_explain_dns">Name from DNS: deduced from the IP address, not read from the connection. Several sites can share the same address.</string>
+    <string name="flow_detail_explain_ech">ECH: the app used Encrypted Client Hello, or only pretended to (\"GREASE\"), which many browsers always do.</string>
+    <string name="flow_detail_explain_encrypted">Encrypted name (ECH): the connection hid the site\'s name and HopWatch did not find it in DNS.</string>
+
+    <string name="flow_detail_app_label">Name</string>
+    <string name="flow_detail_package">Package</string>
+    <string name="flow_detail_system_name">System name</string>
+    <string name="flow_detail_uid">UID</string>
+    <string name="flow_detail_profile">Profile</string>
+    <string name="flow_detail_version">Version</string>
+    <string name="flow_detail_system">System app</string>
+    <string name="flow_detail_protocol">Protocol</string>
+    <string name="flow_detail_src_port">Source port (on the phone)</string>
+    <string name="flow_detail_dst_ip">Destination address</string>
+    <string name="flow_detail_dst_port">Destination port</string>
+    <string name="flow_detail_alpn">ALPN</string>
+    <string name="flow_detail_ech">ECH</string>
+    <string name="flow_detail_country">Country</string>
+    <string name="flow_detail_asn">ASN</string>
+    <string name="flow_detail_as_org">ASN organization</string>
+    <string name="flow_detail_upstream">Exit</string>
+    <string name="flow_detail_close_reason">Closed</string>
+    <string name="flow_detail_dial_error">Connection error</string>
+    <string name="flow_detail_start">Start</string>
+    <string name="flow_detail_end">End</string>
+    <string name="flow_detail_duration">Duration</string>
+    <string name="flow_detail_bytes_up">Sent</string>
+    <string name="flow_detail_bytes_down">Received</string>
+    <string name="flow_detail_screen">Screen when opened</string>
+    <string name="flow_detail_foreground">App in the foreground when opened</string>
+    <string name="flow_detail_session_id">Session</string>
+    <string name="flow_detail_flow_id">Number in the session</string>
+    <string name="flow_detail_session_start">VPN start</string>
+    <string name="flow_detail_session_end">VPN end</string>
+    <string name="flow_detail_session_end_reason">Reason for the end</string>
+    <string name="flow_detail_engine_version">Engine version</string>
+    <string name="flow_detail_app_version">HopWatch version</string>
+
+    <string name="flow_detail_value_none">not available</string>
+    <string name="flow_detail_value_yes">yes</string>
+    <string name="flow_detail_value_no">no</string>
+    <string name="flow_detail_value_open">still open</string>
+    <string name="flow_detail_value_session_open">running</string>
+    <string name="flow_detail_value_screen_on">on</string>
+    <string name="flow_detail_value_screen_off">off</string>
+    <string name="flow_detail_value_foreground_unknown">not available (needs usage access)</string>
+    <string name="flow_detail_value_upstream_direct">direct</string>
+    <string name="flow_detail_value_bytes">%1$s (%2$s bytes)</string>
+
+    <string name="flow_detail_close_fin">closed normally (FIN)</string>
+    <string name="flow_detail_close_rst">reset (RST)</string>
+    <string name="flow_detail_close_idle">closed when idle</string>
+    <string name="flow_detail_close_network_change">closed by a network change</string>
+    <string name="flow_detail_close_stop">closed when the VPN stopped</string>
+    <string name="flow_detail_close_error">closed by an error</string>
+    <string name="flow_detail_close_dial_failed">failed attempt: destination not reached</string>
+    <string name="flow_detail_close_lost">lost: the VPN session ended without closing it</string>
+    <string name="flow_detail_close_other">other</string>
+
+    <string name="flow_detail_dial_refused">refused by the destination</string>
+    <string name="flow_detail_dial_timeout">timed out</string>
+    <string name="flow_detail_dial_unreachable">destination unreachable</string>
+    <string name="flow_detail_dial_permission">permission denied</string>
+    <string name="flow_detail_dial_protect">the VPN could not protect the socket</string>
+    <string name="flow_detail_dial_other">other error</string>
+
+    <string name="flow_detail_session_stop">stopped</string>
+    <string name="flow_detail_session_revoke">revoked by the system</string>
+    <string name="flow_detail_session_fatal">engine error</string>
+    <string name="flow_detail_session_lost">interrupted: the process ended</string>
+    <string name="flow_detail_session_other">other</string>
+
+    <string name="flow_detail_dns_before">%1$s before</string>
+    <string name="flow_detail_dns_after">%1$s after</string>
+    <string name="flow_detail_dns_rcode_ok">valid answer</string>
+    <string name="flow_detail_dns_rcode_nxdomain">name does not exist (NXDOMAIN)</string>
+    <string name="flow_detail_dns_rcode_servfail">server failure (SERVFAIL)</string>
+    <string name="flow_detail_dns_rcode_other">response code %1$d</string>
+    <string name="flow_detail_dns_via_fake">asked to HopWatch</string>
+    <string name="flow_detail_dns_via_passive">observed on the network</string>
+    <string name="flow_detail_dns_upstream_dot">forwarded encrypted (DoT)</string>
+    <string name="flow_detail_dns_upstream_network">forwarded in the clear</string>
+    <string name="flow_detail_dns_upstream_fallback">forwarded in the clear (fallback)</string>
+    <string name="flow_detail_dns_origin_engine">answer built by HopWatch</string>
+    <string name="flow_detail_dns_latency">%1$d ms</string>
+    <string name="flow_detail_dns_answers">Answers: %1$s</string>
+</resources>

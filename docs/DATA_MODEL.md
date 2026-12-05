@@ -75,6 +75,8 @@ Una riga per versione vista; per i `sharedUserId` una per package; nessuna per g
 
 Indici: `(startTs)`, `(uid, startTs)`, `(domain)`, `(dstIp)`, `(cc, startTs)`, `(endTs, startTs)`, `(sessionId)`. Le query della lista hanno **sempre** un intervallo (default 24 h).
 
+Letture delle liste (P9a, ADR-080): `flows` con `LEFT JOIN apps` (etichetta e package; null per UID -1 e per UID senza riga). Live: `endTs IS NULL ORDER BY startTs DESC, id DESC LIMIT 500` (indice `(endTs, startTs)`), riemessa a ogni scrittura. Storico: `startTs >= :from AND startTs < :to AND (:includeFailed OR closeReason IS NOT 'dial_failed')` (indice `(startTs)`), `PagingSource` di `room3-paging`. Dettaglio: query DNS correlate = righe di `dns_queries` con `ts` tra `startTs − 30 s` e `startTs + 1 s` (indice `(ts)`) il cui `answers` contiene l'IP di destinazione (`instr` sul letterale JSON, poi confronto esatto), al massimo 20.
+
 Nessun contatore di pacchetti (il forwarder lavora sugli stream, ADR-040). Per l'HTTP in chiaro solo il nome da `Host`, mai path o metodo (ADR-042).
 
 ### `dns_queries`

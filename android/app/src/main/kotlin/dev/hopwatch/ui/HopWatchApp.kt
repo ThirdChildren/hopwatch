@@ -7,13 +7,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import dev.hopwatch.feature.connections.ConnectionsRoute
+import dev.hopwatch.feature.connections.ConnectionsViewModel
+import dev.hopwatch.feature.connections.FlowDetailViewModel
 import dev.hopwatch.ui.about.AboutScreen
 import dev.hopwatch.ui.home.HomeRoute
 import dev.hopwatch.ui.home.HomeViewModel
 import dev.hopwatch.ui.settings.SettingsRoute
 import dev.hopwatch.ui.settings.SettingsViewModel
 
-private enum class Destination { HOME, ABOUT, SETTINGS }
+private enum class Destination { HOME, ABOUT, SETTINGS, CONNECTIONS }
 
 /**
  * Few destinations, so no navigation library: the current one is saved UI
@@ -23,6 +26,9 @@ private enum class Destination { HOME, ABOUT, SETTINGS }
 fun HopWatchApp(
     homeViewModel: HomeViewModel,
     settingsViewModel: SettingsViewModel,
+    // Created on first use: the lists cost nothing until opened.
+    connectionsViewModel: () -> ConnectionsViewModel,
+    flowDetailViewModel: () -> FlowDetailViewModel,
 ) {
     var destination by rememberSaveable { mutableStateOf(Destination.HOME) }
     when (destination) {
@@ -31,6 +37,7 @@ fun HopWatchApp(
                 viewModel = homeViewModel,
                 onOpenAbout = { destination = Destination.ABOUT },
                 onOpenSettings = { destination = Destination.SETTINGS },
+                onOpenConnections = { destination = Destination.CONNECTIONS },
             )
         }
 
@@ -42,6 +49,15 @@ fun HopWatchApp(
         Destination.SETTINGS -> {
             BackHandler { destination = Destination.HOME }
             SettingsRoute(viewModel = settingsViewModel, onBack = { destination = Destination.HOME })
+        }
+
+        Destination.CONNECTIONS -> {
+            BackHandler { destination = Destination.HOME }
+            ConnectionsRoute(
+                viewModel = connectionsViewModel(),
+                detailViewModel = flowDetailViewModel(),
+                onBack = { destination = Destination.HOME },
+            )
         }
     }
 }

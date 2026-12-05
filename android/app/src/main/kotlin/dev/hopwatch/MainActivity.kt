@@ -18,6 +18,8 @@ import androidx.activity.viewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import dev.hopwatch.feature.connections.ConnectionsViewModel
+import dev.hopwatch.feature.connections.FlowDetailViewModel
 import dev.hopwatch.ui.HopWatchApp
 import dev.hopwatch.ui.home.HomeEffect
 import dev.hopwatch.ui.home.HomeViewModel
@@ -55,6 +57,16 @@ class MainActivity : ComponentActivity() {
         SettingsViewModel.factory(graph = (application as HopWatchApplication).graph)
     }
 
+    private val connectionsViewModel: ConnectionsViewModel by viewModels {
+        val graph = (application as HopWatchApplication).graph
+        ConnectionsViewModel.factory(repository = graph.flowRepository, icons = graph.appIcons)
+    }
+
+    private val flowDetailViewModel: FlowDetailViewModel by viewModels {
+        val graph = (application as HopWatchApplication).graph
+        FlowDetailViewModel.factory(repository = graph.flowRepository, icons = graph.appIcons)
+    }
+
     private val vpnConsent =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             homeViewModel.onConsentResult(granted = result.resultCode == RESULT_OK)
@@ -76,6 +88,8 @@ class MainActivity : ComponentActivity() {
                 HopWatchApp(
                     homeViewModel = homeViewModel,
                     settingsViewModel = settingsViewModel,
+                    connectionsViewModel = { connectionsViewModel },
+                    flowDetailViewModel = { flowDetailViewModel },
                 )
             }
         }

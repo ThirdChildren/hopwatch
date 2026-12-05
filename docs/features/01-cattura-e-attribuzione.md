@@ -9,6 +9,7 @@ Vedere ogni connessione IP del profilo corrente con app, destinazione, nome, vol
 - Pulsante Avvia/Ferma più tile Quick Settings (dopo M1). Notifica persistente; i contatori "N connessioni attive · X MB oggi" arrivano dopo M1 (aggiornamenti periodici = batteria, `docs/plans/M1.md` §1).
 - Lista connessioni live e storico (M1, Paging 3 su Room): icona dell'app, dominio (o IP), codice o bandiera del paese, organizzazione ASN, ↑/↓, durata, badge 🌙 schermo spento (⚠ avviso e 🔒 tracker dalle milestone delle schede 05 e 07). Filtri: app, dominio, paese, protocollo, intervallo, "mostra tentativi falliti" (nascosti di default).
 - Dettaglio del flusso: tutti i campi di `flows` (`DATA_MODEL.md`), sessione, query DNS correlate (stesso IP entro 30 s prima dell'apertura); plausibilità, "Mostra sulla mappa" (M2) e "Traccia percorso" (M3).
+- Nome nella riga (P9a, ADR-075, ADR-080): `domain`; con `domainSrc: sni_outer` l'etichetta "incerto"; con `dnsName` diverso l'indicatore "altro nome dal DNS"; senza dominio ma con un fronte ECH "Nome cifrato (ECH)" (il fronte non sostituisce mai il dominio); altrimenti l'IP. Il dettaglio elenca ogni nome diverso con la sua sorgente (dalla connessione TLS/HTTP/ECH in chiaro, dal DNS, fronte ECH) e la spiegazione; il fronte ECH c'è sempre, mai come prova che non sia la destinazione. UID -1: "App sconosciuta". Lo storico si aggiorna solo mentre è visibile.
 
 ## Design tecnico
 - Builder VPN: vedi `.claude/agents/android-app.md`. Il DNS fittizio `10.111.222.2` forza le query delle app verso il motore (da M1, vedi sotto).

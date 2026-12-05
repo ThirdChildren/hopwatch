@@ -5,6 +5,7 @@ import androidx.paging.PagingSource
 import dev.hopwatch.core.data.db.AnswersJson
 import dev.hopwatch.core.data.db.HopDatabase
 import dev.hopwatch.core.data.db.dao.DnsStatsRow
+import dev.hopwatch.core.data.db.dao.FlowListRow
 import dev.hopwatch.core.data.db.dao.FlowStatsRow
 import dev.hopwatch.core.data.db.entities.AppEntity
 import dev.hopwatch.core.data.db.entities.DnsQueryEntity
@@ -18,9 +19,13 @@ import dev.hopwatch.core.model.DomainSource
 import dev.hopwatch.core.model.Flow
 import dev.hopwatch.core.model.Session
 import dev.hopwatch.core.model.SessionEndReason
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.Locale
+import kotlinx.coroutines.flow.Flow as Stream
 
-/** Read side of the capture database (the lists arrive in P9a). Writes belong to the ingestor only. */
+/** Read side of the capture database (lists and detail of P9a). Writes belong to the ingestor only. */
 class FlowRepository(
     private val db: HopDatabase,
 ) {
@@ -31,6 +36,58 @@ class FlowRepository(
     ): PagingSource<Int, FlowEntity> = db.flowDao().pageByStart(fromTs, toTs)
 
     suspend fun flow(id: Long): Flow? = db.flowDao().get(id)?.toModel()
+
+    /** The open flows with their app, newest first, at most [limit]; emitted again after every flush. */
+    fun openFlows(limit: Int = LIVE_LIMIT): Stream<List<FlowListRow>> = db.flowDao().observeOpen(limit)
+
+    /** Flows started in [fromTs, toTs) with their app, newest first; failed attempts only with [includeFailed]. */
+    fun flowList(
+        fromTs: Long,
+        toTs: Long,
+        includeFailed: Boolean = false,
+    ): PagingSource<Int, FlowListRow> = db.flowDao().pageList(fromTs, toTs, includeFailed)
+
+    /** One flow, again after every change (null once deleted by the retention). */
+    fun observeFlow(id: Long): Stream<Flow?> =
+        db
+            .flowDao()
+            .observe(id)
+            .distinctUntilChanged()
+            .map { it?.toModel() }
+
+    suspend fun session(id: Long): Session? = db.sessionDao().get(id)?.toModel()
+
+    /** `versionName` of [packageName] at [versionCode], if that version was recorded. */
+    suspend fun versionName(
+        packageName: String,
+        versionCode: Long,
+    ): String? =
+        db
+            .appDao()
+            .versions(packageName)
+            .firstOrNull { it.versionCode == versionCode }
+            ?.versionName
+
+    /**
+     * The DNS answers that may have named [flow]: an answer containing its
+     * destination address, from [DNS_WINDOW_MS] (30 s, the correlation window
+     * of ADR-039) before its start to [DNS_SLACK_MS] after it (a flow can be
+     * stamped just before the answer, ADR-073 point 8). Newest first, at most
+     * [limit].
+     */
+    suspend fun dnsQueriesBefore(
+        flow: Flow,
+        limit: Int = DNS_LIMIT,
+    ): List<DnsQuery> =
+        db
+            .dnsQueryDao()
+            .answersContaining(
+                fromTs = flow.startTs - DNS_WINDOW_MS,
+                toTs = flow.startTs + DNS_SLACK_MS,
+                needle = JsonPrimitive(flow.dstIp).toString(),
+                limit = limit,
+            ).map { it.toModel() }
+            .filter { flow.dstIp in it.answers }
 
     /** The app of [uid]; null for UID -1 and for a UID never seen in a flow. */
     suspend fun app(uid: Int): App? = db.appDao().get(uid)?.toModel()
@@ -78,8 +135,18 @@ class FlowRepository(
         )
     }
 
-    private companion object {
-        const val DAY_MS = 24L * 60 * 60 * 1000
+    companion object {
+        private const val DAY_MS = 24L * 60 * 60 * 1000
+
+        /** Most open flows the Live list shows. */
+        const val LIVE_LIMIT: Int = 500
+
+        /** Correlation window of the DNS answers (ADR-039 point 6, `DnsCorrelator`). */
+        const val DNS_WINDOW_MS: Long = 30_000
+
+        /** Same tolerance as the ingestor's correlation for a flow stamped before the answer. */
+        const val DNS_SLACK_MS: Long = 1_000
+        private const val DNS_LIMIT = 20
     }
 }
 

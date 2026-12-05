@@ -100,6 +100,7 @@
     <string name="about_apache_link">Testo della Apache License 2.0</string>
     <string name="about_bsd_link">Testo della licenza BSD di Go</string>
     <!-- Settings (docs/plans/M1.md, P8b) -->
+    <string name="home_connections">Connessioni</string>
     <string name="home_settings">Impostazioni</string>
     <string name="settings_title">Impostazioni</string>
     <string name="settings_back">Indietro</string>

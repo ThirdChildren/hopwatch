@@ -14,6 +14,8 @@ dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:data"))
 
+    // BackHandler: the system back closes the flow detail before the list.
+    implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)

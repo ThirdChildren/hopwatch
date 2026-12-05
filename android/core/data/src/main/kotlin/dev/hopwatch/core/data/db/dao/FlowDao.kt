@@ -7,6 +7,7 @@ import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import dev.hopwatch.core.data.db.entities.FlowEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface FlowDao {
@@ -16,6 +17,10 @@ interface FlowDao {
 
     @Query("SELECT * FROM flows WHERE id = :id")
     suspend fun get(id: Long): FlowEntity?
+
+    /** One flow, emitted again at every write to `flows` (the detail of an open flow, P9a). */
+    @Query("SELECT * FROM flows WHERE id = :id")
+    fun observe(id: Long): Flow<FlowEntity?>
 
     @Query("SELECT * FROM flows WHERE sessionId = :sessionId ORDER BY id")
     suspend fun bySession(sessionId: Long): List<FlowEntity>
@@ -93,6 +98,31 @@ interface FlowDao {
         toTs: Long,
     ): PagingSource<Int, FlowEntity>
 
+    /**
+     * The open flows (`endTs IS NULL`, index `(endTs, startTs)`), newest
+     * first, with their app: the Live list (P9a). Emitted again after every
+     * flush of the ingestor.
+     */
+    @Query("$LIST_SELECT WHERE f.endTs IS NULL ORDER BY f.startTs DESC, f.id DESC LIMIT :limit")
+    fun observeOpen(limit: Int): Flow<List<FlowListRow>>
+
+    /**
+     * The History list (P9a): flows started in [fromTs, toTs), newest first,
+     * with their app. Failed attempts (`dial_failed`) only with
+     * [includeFailed] (docs/plans/M1.md §5). Always a time range, so the
+     * `startTs` index bounds the scan.
+     */
+    @Query(
+        "$LIST_SELECT WHERE f.startTs >= :fromTs AND f.startTs < :toTs " +
+            "AND (:includeFailed OR f.closeReason IS NOT 'dial_failed') " +
+            "ORDER BY f.startTs DESC, f.id DESC",
+    )
+    fun pageList(
+        fromTs: Long,
+        toTs: Long,
+        includeFailed: Boolean,
+    ): PagingSource<Int, FlowListRow>
+
     /** Diagnostic counters of the flows started since [sinceTs] (`dumpsys`, never addresses). */
     @Query(
         """
@@ -125,6 +155,41 @@ interface FlowDao {
     )
     suspend fun geoByDestination(sinceTs: Long): List<GeoByDestinationRow>
 }
+
+private const val LIST_SELECT: String =
+    "SELECT f.id, f.uid, f.proto, f.dstIp, f.dstPort, f.domain, f.domainSrc, f.dnsName, f.ech, " +
+        "f.sniOuter, f.echFront, f.cc, f.asOrg, f.startTs, f.endTs, f.bytesUp, f.bytesDown, f.screenOn, " +
+        "f.closeReason, a.label AS appLabel, a.packageName AS appPackage " +
+        "FROM flows f LEFT JOIN apps a ON a.uid = f.uid"
+
+/**
+ * One row of the connection lists: the columns a row shows, plus the label
+ * and package of the app (null for UID -1 and for a UID without an `apps`
+ * row).
+ */
+data class FlowListRow(
+    val id: Long,
+    val uid: Int,
+    val proto: Int,
+    val dstIp: String,
+    val dstPort: Int,
+    val domain: String?,
+    val domainSrc: String,
+    val dnsName: String?,
+    val ech: Boolean,
+    val sniOuter: String?,
+    val echFront: String?,
+    val cc: String?,
+    val asOrg: String?,
+    val startTs: Long,
+    val endTs: Long?,
+    val bytesUp: Long,
+    val bytesDown: Long,
+    val screenOn: Boolean,
+    val closeReason: String?,
+    val appLabel: String?,
+    val appPackage: String?,
+)
 
 data class FlowStatsRow(
     val flows: Long,
