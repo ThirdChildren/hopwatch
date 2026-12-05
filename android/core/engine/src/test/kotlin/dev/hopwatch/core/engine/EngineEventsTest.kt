@@ -191,6 +191,57 @@ class EngineEventsTest {
     }
 
     @Test
+    fun decodesOuterSniAndDnsName() {
+        // ADR-075: produced by the engine from P5b.
+        val events =
+            decode(
+                """[{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:443",""" +
+                    """"uid":10001,"domain":"example.org","domainSrc":"dns","dnsName":"example.org"},""" +
+                    """{"t":"flow_update","id":1,"ts":2,"up":517,"down":0,"domain":"news.example.net",""" +
+                    """"domainSrc":"sni_outer","sniOuter":"news.example.net","alpn":"h2","ech":true},""" +
+                    """{"t":"flow_update","id":2,"ts":3,"up":517,"down":0,"echFront":"cloudflare-ech.com",""" +
+                    """"sniOuter":"cloudflare-ech.com","ech":true},""" +
+                    """{"t":"flow_update","id":3,"ts":4,"up":0,"down":0,"dnsName":"late.example.org"}]""",
+            )
+
+        val open = events[0] as FlowOpen
+        assertEquals("example.org", open.dnsName)
+        assertNull(open.sniOuter)
+        val outer = events[1] as FlowUpdate
+        assertEquals("news.example.net", outer.sniOuter)
+        assertEquals(DomainSource.SNI_OUTER, outer.domainSrc)
+        assertNull(outer.dnsName)
+        val front = events[2] as FlowUpdate
+        assertEquals("cloudflare-ech.com", front.sniOuter)
+        assertEquals("cloudflare-ech.com", front.echFront)
+        assertNull(front.domain)
+        val late = events[3] as FlowUpdate
+        assertEquals("late.example.org", late.dnsName)
+        assertNull(late.domain)
+    }
+
+    @Test
+    fun flowOpenMayCarryAnOuterSni() {
+        val open =
+            decodeOne<FlowOpen>(
+                """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:443",""" +
+                    """"uid":10001,"sniOuter":"a.example","ech":true}""",
+            )
+
+        assertEquals("a.example", open.sniOuter)
+        assertNull(open.dnsName)
+    }
+
+    @Test
+    fun malformedOuterSniOrDnsNameDropsTheEvent() {
+        assertDropped(
+            """{"t":"flow_update","id":1,"ts":1,"up":1,"down":0,"sniOuter":5}""",
+            """{"t":"flow_update","id":1,"ts":1,"up":1,"down":0,"dnsName":["a"]}""",
+            """{"t":"flow_open","id":1,"ts":1,"proto":6,"src":"10.111.222.1:1","dst":"192.0.2.1:443","dnsName":{}}""",
+        )
+    }
+
+    @Test
     fun malformedEchFrontDropsTheUpdate() {
         assertDropped(
             """{"t":"flow_update","id":1,"ts":1,"up":1,"down":0,"echFront":5}""",
@@ -296,8 +347,28 @@ class EngineEventsTest {
     }
 
     @Test
+    fun decodesEchPublicNamesOfDnsAnswers() {
+        // ADR-075: `ech` of the dns event, from P5b.
+        val withNames =
+            decodeOne<DnsEvent>(
+                """{"t":"dns","ts":1,"qname":"example.org","qtype":"HTTPS","rcode":0,"answers":[],""" +
+                    """"ech":["cloudflare-ech.com","front.example.net"],"ttl":300,"uid":-1,"via":"fake",""" +
+                    """"upstream":"dot","origin":"resolver","ms":14}""",
+            )
+        val without =
+            decodeOne<DnsEvent>(
+                """{"t":"dns","ts":1,"qname":"a","qtype":"A","rcode":0,"via":"fake","origin":"resolver"}""",
+            )
+
+        assertEquals(listOf("cloudflare-ech.com", "front.example.net"), withNames.ech)
+        assertEquals(emptyList<String>(), without.ech)
+    }
+
+    @Test
     fun malformedDnsEventIsDropped() {
         assertDropped(
+            """{"t":"dns","ts":1,"qname":"a","qtype":"A","rcode":0,"via":"fake","origin":"resolver","ech":"x"}""",
+            """{"t":"dns","ts":1,"qname":"a","qtype":"A","rcode":0,"via":"fake","origin":"resolver","ech":[1]}""",
             """{"t":"dns","ts":1,"qtype":"A","rcode":0,"via":"fake","origin":"resolver"}""",
             """{"t":"dns","ts":1,"qname":"a","qtype":"A","rcode":0,"origin":"resolver"}""",
             """{"t":"dns","ts":1,"qname":"a","qtype":"A","rcode":0,"via":"fake"}""",

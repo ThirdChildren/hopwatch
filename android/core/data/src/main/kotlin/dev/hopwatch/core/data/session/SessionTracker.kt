@@ -14,7 +14,10 @@ import java.util.concurrent.ConcurrentHashMap
  *   open are closed with `lost`.
  * - At the first use in a process, sessions left open by a previous process
  *   are closed with `lost` at the last instant the database knows of
- *   ([recoverIfNeeded]).
+ *   ([recoverIfNeeded]); until the reads succeed, every use tries again.
+ * - A reason noted after the run ended (the revoke seen by the service after
+ *   the fatal `engine_error` it caused) corrects the closed session when it
+ *   ranks higher ([applyLateReason], finding 37 of docs/plans/M1.md §13).
  *
  * Not thread safe except [noteEndReason]: the ingestor calls the rest from
  * its single writer, under its lock.
@@ -25,7 +28,9 @@ class SessionTracker(
     private val appVersionName: () -> String,
 ) {
     private val live = HashMap<Long, Long>()
-    private val endedRuns = ArrayDeque<Long>()
+
+    // Ended runs, oldest first: run id → its session and the reason written.
+    private val endedRuns = LinkedHashMap<Long, Ended>()
     private val reasons = ConcurrentHashMap<Long, SessionEndReason>()
     private var recovered = false
 
@@ -45,7 +50,6 @@ class SessionTracker(
     /** Closes, once per process, every session found open (`lost`). Returns null after the first call. */
     suspend fun recoverIfNeeded(): Recovery? {
         if (recovered) return null
-        recovered = true
         var sessions = 0
         var flows = 0
         for (id in store.openSessionIds()) {
@@ -54,6 +58,8 @@ class SessionTracker(
             flows += store.endSession(id, endTs, SessionEndReason.LOST.wire)
             sessions++
         }
+        // Only now: a failed read leaves the recovery to the next use (finding 38).
+        recovered = true
         return Recovery(sessions, flows)
     }
 
@@ -87,11 +93,36 @@ class SessionTracker(
     ): Ended? {
         val sessionId = sessionFor(runId, endTs) ?: return null
         live.remove(runId)
-        endedRuns.addLast(runId)
-        while (endedRuns.size > MAX_ENDED_RUNS) endedRuns.removeFirst()
         val reason = reasons.remove(runId) ?: SessionEndReason.STOP
         val lost = store.endSession(sessionId, endTs, reason.wire)
-        return Ended(sessionId, reason, lost)
+        return Ended(sessionId, reason, lost).also { remember(runId, it) }
+    }
+
+    /**
+     * After [noteEndReason] for a run that may have ended already: if the run
+     * ended with a reason of lower rank, the session row gets the new one
+     * (`fatal` → `revoke`). Returns true when a row changed. For a live run
+     * nothing happens here: [end] uses the noted reason.
+     */
+    suspend fun applyLateReason(runId: Long): Boolean {
+        val ended = endedRuns[runId] ?: return false
+        val noted = reasons.remove(runId) ?: return false
+        if (rank(noted) <= rank(ended.reason)) return false
+        val changed = store.amendEndReason(ended.sessionId, ended.reason.wire, noted.wire) > 0
+        if (changed) endedRuns[runId] = ended.copy(reason = noted)
+        return changed
+    }
+
+    private fun remember(
+        runId: Long,
+        ended: Ended,
+    ) {
+        endedRuns[runId] = ended
+        val iterator = endedRuns.keys.iterator()
+        while (endedRuns.size > MAX_ENDED_RUNS && iterator.hasNext()) {
+            iterator.next()
+            iterator.remove()
+        }
     }
 
     private fun rank(reason: SessionEndReason): Int =

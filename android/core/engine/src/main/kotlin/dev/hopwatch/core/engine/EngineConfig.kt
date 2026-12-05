@@ -15,12 +15,25 @@ public data class EngineConfig(
     public val mtu: Int = DEFAULT_MTU,
     public val logLevel: String = LOG_WARN,
     public val batchIntervalMs: Int = 500,
+    /**
+     * ECH `public_name`s learnt in previous runs (`ech_public_names`,
+     * ADR-075): at most [MAX_ECH_FRONTS] names and [MAX_ECH_FRONTS_JSON_BYTES]
+     * of JSON, the most recent first. The engine ignores invalid names
+     * (and, before P5b, the whole key).
+     */
+    public val echFronts: List<String> = emptyList(),
 ) {
     /** Every key is written, defaults included, so the engine never guesses. */
     public fun toJson(): String = ConfigJson.encodeToString(serializer(), this)
 
     public companion object {
         public const val DEFAULT_MTU: Int = 1500
+
+        /** The engine refuses more (docs/ENGINE_API.md, `echFronts`). */
+        public const val MAX_ECH_FRONTS: Int = 1024
+
+        /** Kotlin's own cap: `configJSON` is limited to 64 KiB (ADR-075). */
+        public const val MAX_ECH_FRONTS_JSON_BYTES: Int = 32 * 1024
         internal const val LOG_WARN = "warn"
         internal const val LOG_INFO = "info"
 
@@ -36,7 +49,9 @@ public data class EngineConfig(
         public fun forBuild(
             debuggable: Boolean,
             mtu: Int = DEFAULT_MTU,
-        ): EngineConfig = EngineConfig(mtu = mtu, logLevel = if (debuggable) LOG_INFO else LOG_WARN)
+            echFronts: List<String> = emptyList(),
+        ): EngineConfig =
+            EngineConfig(mtu = mtu, logLevel = if (debuggable) LOG_INFO else LOG_WARN, echFronts = echFronts)
     }
 }
 

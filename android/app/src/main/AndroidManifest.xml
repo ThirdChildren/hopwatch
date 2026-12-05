@@ -11,14 +11,30 @@
          works without it). ACCESS_LOCAL_NETWORK (runtime, Android 17+ with
          targetSdk 37, "Nearby devices" group): the upstream sockets belong to
          HopWatch, so without it every app loses the LAN (router, printers)
-         while the VPN is on; ignored by older Android versions. No
-         QUERY_ALL_PACKAGES before M1, no location. -->
+         while the VPN is on; ignored by older Android versions. No location.
+         docs/plans/M1.md, P8b:
+         QUERY_ALL_PACKAGES (normal, install time): package visibility hides
+         the other apps from PackageManager; without it the UID of a flow
+         could not be turned into its package, label and version. Read only
+         locally, written only to the app's database.
+         PACKAGE_USAGE_STATS: "Usage access", a special access only the user
+         grants in Settings (never requested by a dialog), used only when also
+         enabled in HopWatch's settings (off by default, ADR-045) to record
+         whether a flow's app was in the foreground; no usage history is
+         stored. ProtectedPermissions: lint sees a signature permission, but
+         the platform grants it through the GET_USAGE_STATS app op. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
 
     <application
         android:name=".HopWatchApplication"

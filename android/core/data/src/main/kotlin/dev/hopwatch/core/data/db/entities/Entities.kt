@@ -22,7 +22,11 @@ data class SessionEntity(
     val endReason: String? = null,
 )
 
-/** Filled from P8b (AppResolver). */
+/**
+ * The app behind a UID, written by the ingestor from `AppResolver` (P8b).
+ * `packageName` is null for system UIDs and UIDs shared by several packages.
+ * UID -1 (unknown) has no row. `firstSeen` never changes after the insert.
+ */
 @Entity(tableName = "apps")
 data class AppEntity(
     @PrimaryKey val uid: Int,
@@ -34,7 +38,7 @@ data class AppEntity(
     val firstSeen: Long,
 )
 
-/** Filled from P8b. */
+/** A version of a package seen in a flow; `firstSeen` = start of the first flow with it. */
 @Entity(tableName = "app_versions", primaryKeys = ["packageName", "versionCode"])
 data class AppVersionEntity(
     val packageName: String,
@@ -67,8 +71,12 @@ data class FlowEntity(
     val dstPort: Int,
     val domain: String? = null,
     val domainSrc: String,
+    /** Name of the engine's IP→name cache, always kept (ADR-075). */
+    val dnsName: String? = null,
     val alpn: String? = null,
     val ech: Boolean = false,
+    /** Outer `server_name` of an ECH ClientHello, always kept (ADR-075). */
+    val sniOuter: String? = null,
     val echFront: String? = null,
     val cc: String? = null,
     val asn: Long? = null,
@@ -105,6 +113,18 @@ data class DnsQueryEntity(
     val upstream: String? = null,
     val origin: String,
     val latencyMs: Long? = null,
+)
+
+/**
+ * ECH `public_name`s learnt from the `HTTPS`/`SVCB` records of DNS answers
+ * (`dns.ech`), passed back to the engine at every start as `echFronts`
+ * (ADR-075). Never in a snapshot or an export.
+ */
+@Entity(tableName = "ech_public_names")
+data class EchPublicNameEntity(
+    @PrimaryKey val name: String,
+    val firstSeen: Long,
+    val lastSeen: Long,
 )
 
 /** Used from P10a (card 11). */

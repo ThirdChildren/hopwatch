@@ -10,24 +10,38 @@ import androidx.compose.runtime.setValue
 import dev.hopwatch.ui.about.AboutScreen
 import dev.hopwatch.ui.home.HomeRoute
 import dev.hopwatch.ui.home.HomeViewModel
+import dev.hopwatch.ui.settings.SettingsRoute
+import dev.hopwatch.ui.settings.SettingsViewModel
 
-private enum class Destination { HOME, ABOUT }
+private enum class Destination { HOME, ABOUT, SETTINGS }
 
 /**
- * Two destinations in M0, so no navigation library: the current one is saved
- * UI state (survives rotation and process death), the back key returns home.
+ * Few destinations, so no navigation library: the current one is saved UI
+ * state (survives rotation and process death), the back key returns home.
  */
 @Composable
-fun HopWatchApp(homeViewModel: HomeViewModel) {
+fun HopWatchApp(
+    homeViewModel: HomeViewModel,
+    settingsViewModel: SettingsViewModel,
+) {
     var destination by rememberSaveable { mutableStateOf(Destination.HOME) }
     when (destination) {
         Destination.HOME -> {
-            HomeRoute(viewModel = homeViewModel, onOpenAbout = { destination = Destination.ABOUT })
+            HomeRoute(
+                viewModel = homeViewModel,
+                onOpenAbout = { destination = Destination.ABOUT },
+                onOpenSettings = { destination = Destination.SETTINGS },
+            )
         }
 
         Destination.ABOUT -> {
             BackHandler { destination = Destination.HOME }
             AboutScreen(onBack = { destination = Destination.HOME })
+        }
+
+        Destination.SETTINGS -> {
+            BackHandler { destination = Destination.HOME }
+            SettingsRoute(viewModel = settingsViewModel, onBack = { destination = Destination.HOME })
         }
     }
 }

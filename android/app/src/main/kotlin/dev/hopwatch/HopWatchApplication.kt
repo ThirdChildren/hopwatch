@@ -5,11 +5,19 @@ import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.PowerManager
+import dev.hopwatch.core.data.apps.AndroidPackageSource
+import dev.hopwatch.core.data.apps.AppResolver
+import dev.hopwatch.core.data.context.AndroidUsageEventSource
+import dev.hopwatch.core.data.context.ForegroundApps
+import dev.hopwatch.core.data.context.ScreenState
 import dev.hopwatch.core.data.db.HopDatabase
+import dev.hopwatch.core.data.ech.EchFronts
 import dev.hopwatch.core.data.ingest.EventIngestor
 import dev.hopwatch.core.data.ingest.RoomIngestStore
 import dev.hopwatch.core.data.repo.FlowRepository
+import dev.hopwatch.core.data.retention.Retention
+import dev.hopwatch.core.data.retention.RoomRetentionStore
+import dev.hopwatch.core.data.settings.Settings
 import dev.hopwatch.core.engine.EngineClient
 import dev.hopwatch.core.engine.GomobileEngineBinding
 import dev.hopwatch.vpn.VpnNotifications
@@ -51,7 +59,24 @@ class AppGraph(
     /** Opened lazily by Room on the first query, never on the main thread. */
     val database: HopDatabase = HopDatabase.open(application)
 
-    private val power: PowerManager = application.getSystemService(PowerManager::class.java)
+    /** The user's choices; the file is read on first use, off the main thread. */
+    val settings: Settings = Settings.of(application)
+
+    /** Screen on/off with a short history; fed by the VPN service (ADR-045, finding 40). */
+    val screenState: ScreenState = ScreenState()
+
+    /** UID → app (`PackageManager`, with QUERY_ALL_PACKAGES); called on the ingestor's writer. */
+    val appResolver: AppResolver = AppResolver(AndroidPackageSource(application.packageManager))
+
+    /** `appForeground`, only with "Usage access" granted and enabled in Settings (ADR-045). */
+    private val foregroundApps: ForegroundApps =
+        ForegroundApps(
+            source = AndroidUsageEventSource(application),
+            enabled = { settings.current().foregroundAppsEnabled },
+        )
+
+    val retention: Retention =
+        Retention(RoomRetentionStore(database), days = { settings.current().retentionDays })
 
     /** Writes the engine events to Room (ADR-044); replaces the counters of P7a. */
     val ingestor: EventIngestor =
@@ -60,17 +85,33 @@ class AppGraph(
             scope = appScope,
             engineVersion = ::engineVersion,
             appVersionName = ::appVersionName,
-            // P8b replaces this with the screen state at the flow start (ADR-045).
-            screenOn = { power.isInteractive },
+            screen = screenState,
+            apps = appResolver,
+            foreground = foregroundApps,
+            retention = retention,
         )
     val flowRepository: FlowRepository = FlowRepository(database)
+
+    /** `echFronts` of the engine config, read at every VPN start (ADR-075). */
+    val echFronts: EchFronts =
+        EchFronts(EchFronts.source(database), retentionDays = { settings.current().retentionDays })
+
+    /** `appForeground` queries made so far (`dumpsys`). */
+    val foregroundQueries: Long get() = foregroundApps.queries
+
+    /** The usage access grant may have changed in the system settings: read it again at the next flush. */
+    fun recheckUsageAccess() = foregroundApps.recheckGrant()
+
     val engineClient: EngineClient = EngineClient(GomobileEngineBinding, appScope, ingestor)
     val vpnState: VpnStateHolder = VpnStateHolder()
     val notifications: VpnNotifications = VpnNotifications(application)
 
     init {
-        // Sessions left open by a process that died with the VPN on end as `lost`.
-        appScope.launch { ingestor.recover() }
+        // Sessions left open by a process that died with the VPN on end as `lost`; then
+        // the retention runs (on the ingestor's writer), also with the VPN off.
+        appScope.launch { ingestor.processStarted() }
+        // A list opened right after the screen turns on shows the last seconds (finding 40).
+        screenState.addListener { on -> if (on) ingestor.onScreenOn() }
     }
 
     /** Size of the database files (main, WAL, shared memory), for `dumpsys`. Blocking: call off the main thread. */

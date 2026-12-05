@@ -99,4 +99,30 @@
     <string name="about_kotlin">Kotlin, kotlinx.coroutines, kotlinx.serialization e altre librerie (JetBrains annotations, JSpecify, Guava ListenableFuture): Apache License 2.0</string>
     <string name="about_apache_link">Testo della Apache License 2.0</string>
     <string name="about_bsd_link">Testo della licenza BSD di Go</string>
+    <!-- Settings (docs/plans/M1.md, P8b) -->
+    <string name="home_settings">Impostazioni</string>
+    <string name="settings_title">Impostazioni</string>
+    <string name="settings_back">Indietro</string>
+    <string name="settings_retention_title">Conservazione dei dati</string>
+    <string name="settings_retention_text">Per quanti giorni HopWatch tiene le connessioni e le query DNS registrate. Le più vecchie vengono cancellate all\'apertura dell\'app, all\'avvio della VPN, una volta al giorno mentre è attiva e quando cambi questo valore, ma mai quelle successive all\'inizio di una registrazione di riferimento in corso. L\'elenco delle app viste, delle loro versioni e dei periodi di attività della VPN resta finché non lo elimini. Tutto resta solo in questo telefono.</string>
+    <plurals name="settings_retention_days">
+        <item quantity="one">%1$d giorno</item>
+        <item quantity="many">%1$d giorni</item>
+        <item quantity="other">%1$d giorni</item>
+    </plurals>
+    <string name="settings_usage_title">App in primo piano</string>
+    <string name="settings_usage_text">Con l\'\"Accesso all\'utilizzo\" HopWatch annota, per ogni connessione aperta a schermo acceso, se la sua app era in primo piano: aiuta a distinguere il traffico che segue quello che fai da quello che le app fanno da sole. Android però concede a HopWatch la cronologia d\'uso di tutte le app: HopWatch la legge solo per questo, non la salva e non la esporta. Il permesso si concede o si revoca solo nelle impostazioni di Android. Se resta disattivato, l\'informazione manca e basta.</string>
+    <string name="settings_usage_switch">Usa l\'accesso all\'utilizzo</string>
+    <string name="settings_usage_active">Attivo: le nuove connessioni indicano se l\'app era in primo piano.</string>
+    <string name="settings_usage_missing">Attivato qui, ma l\'accesso all\'utilizzo non è concesso in Android: concedilo a HopWatch, altrimenti l\'informazione manca.</string>
+    <string name="settings_usage_unused">L\'accesso all\'utilizzo è concesso in Android ma HopWatch non lo usa: puoi revocarlo.</string>
+    <string name="settings_usage_off">Disattivato: le connessioni non indicano se l\'app era in primo piano.</string>
+    <string name="settings_usage_open">Apri \"Accesso all\'utilizzo\"</string>
+    <string name="settings_dns_title">DNS</string>
+    <string name="settings_dns_switch">Intercetta DNS</string>
+    <string name="settings_dns_text">Le query DNS delle app passano da HopWatch, che così vede i nomi chiesti. Vale dal prossimo avvio della VPN; in questa versione le query non passano ancora dalla VPN, qualunque sia la scelta.</string>
+    <string name="settings_storage_title">Spazio occupato</string>
+    <string name="settings_storage_size">Database: %1$s</string>
+    <string name="settings_storage_unknown">Database: dimensione non disponibile</string>
+    <string name="settings_storage_text">Il file non si riduce quando i dati vecchi vengono cancellati: lo spazio liberato viene riusato per i nuovi.</string>
 </resources>

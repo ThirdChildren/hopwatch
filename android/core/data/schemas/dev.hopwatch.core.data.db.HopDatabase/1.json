@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "473e8c66c10b583fb801c9ce5dffc8fc",
+    "identityHash": "dd9376c9a80b316ef98bada74bfb1cbc",
     "entities": [
       {
         "tableName": "sessions",
@@ -142,7 +142,7 @@
       },
       {
         "tableName": "flows",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `sessionId` INTEGER NOT NULL, `uid` INTEGER NOT NULL, `appVersionCode` INTEGER, `proto` INTEGER NOT NULL, `srcPort` INTEGER NOT NULL, `dstIp` TEXT NOT NULL, `dstPort` INTEGER NOT NULL, `domain` TEXT, `domainSrc` TEXT NOT NULL, `alpn` TEXT, `ech` INTEGER NOT NULL, `echFront` TEXT, `cc` TEXT, `asn` INTEGER, `asOrg` TEXT, `startTs` INTEGER NOT NULL, `endTs` INTEGER, `bytesUp` INTEGER NOT NULL, `bytesDown` INTEGER NOT NULL, `screenOn` INTEGER NOT NULL, `appForeground` INTEGER, `upstream` TEXT NOT NULL, `closeReason` TEXT, `dialError` TEXT, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `sessionId` INTEGER NOT NULL, `uid` INTEGER NOT NULL, `appVersionCode` INTEGER, `proto` INTEGER NOT NULL, `srcPort` INTEGER NOT NULL, `dstIp` TEXT NOT NULL, `dstPort` INTEGER NOT NULL, `domain` TEXT, `domainSrc` TEXT NOT NULL, `dnsName` TEXT, `alpn` TEXT, `ech` INTEGER NOT NULL, `sniOuter` TEXT, `echFront` TEXT, `cc` TEXT, `asn` INTEGER, `asOrg` TEXT, `startTs` INTEGER NOT NULL, `endTs` INTEGER, `bytesUp` INTEGER NOT NULL, `bytesDown` INTEGER NOT NULL, `screenOn` INTEGER NOT NULL, `appForeground` INTEGER, `upstream` TEXT NOT NULL, `closeReason` TEXT, `dialError` TEXT, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -203,6 +203,11 @@
             "notNull": true
           },
           {
+            "fieldPath": "dnsName",
+            "columnName": "dnsName",
+            "affinity": "TEXT"
+          },
+          {
             "fieldPath": "alpn",
             "columnName": "alpn",
             "affinity": "TEXT"
@@ -212,6 +217,11 @@
             "columnName": "ech",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "sniOuter",
+            "columnName": "sniOuter",
+            "affinity": "TEXT"
           },
           {
             "fieldPath": "echFront",
@@ -473,6 +483,36 @@
         ]
       },
       {
+        "tableName": "ech_public_names",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`name` TEXT NOT NULL, `firstSeen` INTEGER NOT NULL, `lastSeen` INTEGER NOT NULL, PRIMARY KEY(`name`))",
+        "fields": [
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "firstSeen",
+            "columnName": "firstSeen",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSeen",
+            "columnName": "lastSeen",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "name"
+          ]
+        }
+      },
+      {
         "tableName": "reference_snapshots",
         "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `status` TEXT NOT NULL, `fromTs` INTEGER NOT NULL, `toTs` INTEGER NOT NULL, `createdTs` INTEGER, `userId` INTEGER NOT NULL, `json` TEXT)",
         "fields": [
@@ -533,7 +573,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '473e8c66c10b583fb801c9ce5dffc8fc')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'dd9376c9a80b316ef98bada74bfb1cbc')"
     ]
   }
 }

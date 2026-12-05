@@ -33,6 +33,17 @@ interface SessionDao {
     ): Int
 
     /**
+     * Corrects the reason of a session already closed with [fromReason]
+     * (a revoke noted after the session ended as `fatal`, finding 37).
+     */
+    @Query("UPDATE sessions SET endReason = :toReason WHERE id = :id AND endReason = :fromReason")
+    suspend fun amendEndReason(
+        id: Long,
+        fromReason: String,
+        toReason: String,
+    ): Int
+
+    /**
      * The last instant the database knows the session was alive: its start,
      * the latest flow start or end, the latest DNS answer. Used to close a
      * session found open after the process died (`lost`).

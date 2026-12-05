@@ -87,4 +87,29 @@
     <string name="about_kotlin">Kotlin, kotlinx.coroutines, kotlinx.serialization and other libraries (JetBrains annotations, JSpecify, Guava ListenableFuture): Apache License 2.0</string>
     <string name="about_apache_link">Apache License 2.0 text</string>
     <string name="about_bsd_link">Go BSD license text</string>
+    <!-- Settings (docs/plans/M1.md, P8b) -->
+    <string name="home_settings">Settings</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_back">Back</string>
+    <string name="settings_retention_title">Data retention</string>
+    <string name="settings_retention_text">How many days HopWatch keeps the recorded connections and DNS queries. Older ones are deleted when the app opens, when the VPN starts, once a day while it is on and when you change this value, but never those after the start of a reference recording in progress. The list of apps seen, their versions and the periods the VPN was on stay until you delete them. Everything stays on this phone only.</string>
+    <plurals name="settings_retention_days">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
+    <string name="settings_usage_title">App in the foreground</string>
+    <string name="settings_usage_text">With \"Usage access\" HopWatch records, for every connection opened with the screen on, whether its app was in the foreground: this helps to tell the traffic that follows what you do from what apps do on their own. Android, however, gives HopWatch the usage history of every app: HopWatch reads it only for this, and never stores or exports it. The access is granted or revoked only in Android\'s settings. If it stays off, the information is simply missing.</string>
+    <string name="settings_usage_switch">Use usage access</string>
+    <string name="settings_usage_active">On: new connections tell whether their app was in the foreground.</string>
+    <string name="settings_usage_missing">Turned on here, but usage access is not granted in Android: grant it to HopWatch, otherwise the information is missing.</string>
+    <string name="settings_usage_unused">Usage access is granted in Android but HopWatch does not use it: you can revoke it.</string>
+    <string name="settings_usage_off">Off: connections do not tell whether their app was in the foreground.</string>
+    <string name="settings_usage_open">Open \"Usage access\"</string>
+    <string name="settings_dns_title">DNS</string>
+    <string name="settings_dns_switch">Intercept DNS</string>
+    <string name="settings_dns_text">The apps\' DNS queries go through HopWatch, which then sees the names asked for. Applies from the next VPN start; in this version the queries do not go through the VPN yet, whatever the choice.</string>
+    <string name="settings_storage_title">Storage used</string>
+    <string name="settings_storage_size">Database: %1$s</string>
+    <string name="settings_storage_unknown">Database: size not available</string>
+    <string name="settings_storage_text">The file does not shrink when old data is deleted: the space freed is reused for new data.</string>
 </resources>

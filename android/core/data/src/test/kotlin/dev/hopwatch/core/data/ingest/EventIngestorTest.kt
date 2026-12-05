@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.hopwatch.core.data.ingest
 
+import dev.hopwatch.core.data.FakeScreen
 import dev.hopwatch.core.data.TestDatabases
 import dev.hopwatch.core.data.db.HopDatabase
 import dev.hopwatch.core.data.db.entities.DnsQueryEntity
@@ -85,7 +86,7 @@ class EventIngestorTest {
                 scope = backgroundScope,
                 engineVersion = { "engine/0.2.0+api.2" },
                 appVersionName = { "0.1.0" },
-                screenOn = { harness.screenOn },
+                screen = FakeScreen { harness.screenOn },
                 clock = { BASE_TS + testScheduler.currentTime },
                 writer = StandardTestDispatcher(testScheduler),
             )

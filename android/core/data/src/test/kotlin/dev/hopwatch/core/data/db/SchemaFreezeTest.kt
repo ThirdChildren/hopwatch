@@ -45,7 +45,15 @@ class SchemaFreezeTest {
         assertEquals(HopDatabase.VERSION, database["version"]!!.jsonPrimitive.int)
         val tables = database["entities"]!!.jsonArray.map { it.jsonObject["tableName"]!!.jsonPrimitive.content }
         assertEquals(
-            listOf("sessions", "apps", "app_versions", "flows", "dns_queries", "reference_snapshots"),
+            listOf(
+                "sessions",
+                "apps",
+                "app_versions",
+                "flows",
+                "dns_queries",
+                "ech_public_names",
+                "reference_snapshots",
+            ),
             tables,
         )
     }

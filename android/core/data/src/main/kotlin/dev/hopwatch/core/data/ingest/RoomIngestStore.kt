@@ -3,6 +3,7 @@ package dev.hopwatch.core.data.ingest
 
 import androidx.room3.withWriteTransaction
 import dev.hopwatch.core.data.db.HopDatabase
+import dev.hopwatch.core.data.db.entities.EchPublicNameEntity
 import dev.hopwatch.core.data.db.entities.SessionEntity
 import dev.hopwatch.core.model.CloseReason
 
@@ -13,6 +14,8 @@ class RoomIngestStore(
     private val sessions = db.sessionDao()
     private val flows = db.flowDao()
     private val dns = db.dnsQueryDao()
+    private val apps = db.appDao()
+    private val echNames = db.echPublicNameDao()
 
     override suspend fun createSession(
         startTs: Long,
@@ -35,8 +38,10 @@ class RoomIngestStore(
                         bytesDown = c.bytesDown,
                         domain = c.domain,
                         domainSrc = c.domainSrc,
+                        dnsName = c.dnsName,
                         alpn = c.alpn,
                         ech = c.ech,
+                        sniOuter = c.sniOuter,
                         echFront = c.echFront,
                         cc = c.cc,
                         asn = c.asn,
@@ -49,6 +54,8 @@ class RoomIngestStore(
             }
             val ids = if (batch.dnsQueries.isEmpty()) emptyList() else dns.insertAll(batch.dnsQueries)
             for (c in batch.dnsCorrelations) dns.setCorrelatedUid(c.queryId, c.uid)
+            writeApps(batch)
+            writeEchNames(batch.echNames)
             IngestWriteResult(
                 dnsIds = ids,
                 orphanChanges = orphans,
@@ -68,6 +75,34 @@ class RoomIngestStore(
         }
 
     override suspend fun openSessionIds(): List<Long> = sessions.openSessionIds()
+
+    override suspend fun amendEndReason(
+        sessionId: Long,
+        fromReason: String,
+        toReason: String,
+    ): Int = sessions.amendEndReason(sessionId, fromReason, toReason)
+
+    /** Inside the flush transaction. A known app is updated, its `firstSeen` kept. */
+    private suspend fun writeApps(batch: IngestBatch) {
+        if (batch.apps.isNotEmpty()) {
+            val inserted = apps.insertIgnore(batch.apps)
+            batch.apps.forEachIndexed { i, app ->
+                if (inserted[i] == -1L) {
+                    apps.update(app.uid, app.packageName, app.name, app.label, app.userId, app.isSystem)
+                }
+            }
+        }
+        if (batch.appVersions.isNotEmpty()) apps.insertVersionsIgnore(batch.appVersions)
+    }
+
+    /** Upsert without UPSERT (SQLite 3.22 on API 29). */
+    private suspend fun writeEchNames(seen: List<EchNameSeen>) {
+        if (seen.isEmpty()) return
+        val inserted = echNames.insertIgnore(seen.map { EchPublicNameEntity(it.name, it.firstSeen, it.lastSeen) })
+        seen.forEachIndexed { i, name ->
+            if (inserted[i] == -1L) echNames.touch(name.name, name.firstSeen, name.lastSeen)
+        }
+    }
 
     override suspend fun lastKnownTs(sessionId: Long): Long? = sessions.lastKnownTs(sessionId)
 }

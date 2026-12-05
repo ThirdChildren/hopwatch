@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.hopwatch.core.data.ingest
 
+import dev.hopwatch.core.data.apps.AppResolver
+import dev.hopwatch.core.data.apps.ResolvedApp
+import dev.hopwatch.core.data.context.ForegroundApps
+import dev.hopwatch.core.data.context.ScreenTimeline
 import dev.hopwatch.core.data.db.AnswersJson
+import dev.hopwatch.core.data.db.entities.AppEntity
+import dev.hopwatch.core.data.db.entities.AppVersionEntity
 import dev.hopwatch.core.data.db.entities.DnsQueryEntity
 import dev.hopwatch.core.data.db.entities.FlowEntity
+import dev.hopwatch.core.data.ech.EchFronts
+import dev.hopwatch.core.data.retention.Retention
 import dev.hopwatch.core.data.session.SessionTracker
 import dev.hopwatch.core.engine.DnsEvent
 import dev.hopwatch.core.engine.EngineError
@@ -29,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -51,20 +60,30 @@ import java.util.concurrent.atomic.AtomicLong
  *   one of their answers within 30 s ([DnsCorrelator], ADR-039 point 6).
  * - A failed transaction is counted and its events are dropped: retrying a
  *   failing write forever would stall the VPN.
- *
- * In this step `uid` stays numeric and the context is minimal: `screenOn` is
- * the state when the flow is ingested (P8b replaces it with the state at
- * `startTs`), `appForeground` and `appVersionCode` are null.
+ * - Context (P8b, ADR-045): `screenOn` is the state at the flow's `startTs`
+ *   from [screen]'s history (no binder call per flow, finding 40); with the
+ *   screen turned on while a 10 s wait is armed, the buffer is written at
+ *   once ([onScreenOn]). At the flush, [apps] gives `appVersionCode` and the
+ *   rows of `apps`/`app_versions` (only when new or changed in this process),
+ *   [foreground] gives `appForeground` (null without usage access).
+ * - ECH public names of the `dns` events go to `ech_public_names` in the
+ *   same transaction (ADR-075).
+ * - [retention] runs at the process start ([processStarted]), at every
+ *   session start, at a change of the days and at a flush once 24 h have
+ *   passed, block by block under the lock (no timer, no WorkManager).
  */
 class EventIngestor(
     private val store: IngestStore,
     private val scope: CoroutineScope,
     engineVersion: () -> String,
     appVersionName: () -> String,
-    private val screenOn: () -> Boolean,
+    private val screen: ScreenTimeline,
     private val clock: () -> Long = System::currentTimeMillis,
     private val writer: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
     private val policy: FlushPolicy = FlushPolicy(),
+    private val apps: AppResolver? = null,
+    private val foreground: ForegroundApps? = null,
+    private val retention: Retention? = null,
 ) : EngineEventConsumer {
     private val lock = Mutex()
     private val sessions = SessionTracker(store, engineVersion, appVersionName)
@@ -74,8 +93,21 @@ class EventIngestor(
     private val flows = LinkedHashMap<Long, PendingFlow>()
     private val dnsQueries = ArrayList<PendingDns>()
     private val lateCorrelations = ArrayList<DnsCorrelator.Query>()
+
+    // ECH public name -> [first, last] ts seen in this flush.
+    private val echNames = LinkedHashMap<String, LongArray>()
     private var pendingEvents = 0
     private var flushJob: Job? = null
+
+    // Guarded by lock: the apps as last written in this process (new or changed ones are written again).
+    private val writtenApps = HashMap<Int, ResolvedApp>()
+
+    // Guarded by lock: the armed timer waits the screen-off delay, a SCREEN_ON writes at once (finding 40).
+    private var armedForScreenOff = false
+    private val retentionRunning = AtomicBoolean(false)
+
+    // A request that arrived during a run (e.g. fewer days): one more run at its end.
+    private val retentionRerun = AtomicBoolean(false)
 
     private val flowOpen = AtomicLong()
     private val flowUpdate = AtomicLong()
@@ -95,27 +127,100 @@ class EventIngestor(
     private val lostFlows = AtomicLong()
     private val sessionsRecovered = AtomicLong()
     private val pending = AtomicLong()
+    private val appsWritten = AtomicLong()
+    private val echNamesWritten = AtomicLong()
+    private val screenOnFlushes = AtomicLong()
+    private val lateEndReasons = AtomicLong()
+    private val echNamesDropped = AtomicLong()
 
     /** Closes the sessions a previous process left open (`lost`). Also done before the first write. */
     suspend fun recover() {
         locked { }
     }
 
-    /** The VPN started [runId]: its session begins now, even if no event ever comes. */
-    suspend fun runStarted(runId: Long) {
-        locked { guarded { sessions.sessionFor(runId, clock()) } }
+    /**
+     * The process started: recovery, then a retention run, so data older
+     * than the retention goes even if the VPN stays off for months.
+     */
+    suspend fun processStarted() {
+        recover()
+        startRetention(rerunIfBusy = false)
     }
 
     /**
-     * Why [runId] is about to end (`revoke`); callable from any thread, before
-     * `EngineClient.stop()`. Without a note the session ends with `stop`, or
-     * `fatal` after a fatal `engine_error`.
+     * The VPN started [runId]: its session begins now, even if no event ever
+     * comes. Package changes made while the VPN was off are picked up, and
+     * the retention runs (ADR-044 point 4).
+     */
+    suspend fun runStarted(runId: Long) {
+        apps?.invalidate()
+        locked { guarded { sessions.sessionFor(runId, clock()) } }
+        startRetention(rerunIfBusy = false)
+    }
+
+    /**
+     * Why [runId] ends (`revoke`); callable from any thread. Before
+     * `EngineClient.stop()` the session ends with it; after the end (the
+     * service learns of a revoke only after the fatal `engine_error` it
+     * caused) the closed session is corrected if the reason ranks higher
+     * (finding 37). Without a note the session ends with `stop`, or `fatal`
+     * after a fatal `engine_error`.
      */
     fun noteEndReason(
         runId: Long,
         reason: SessionEndReason,
     ) {
         sessions.noteEndReason(runId, reason)
+        scope.launch(writer) {
+            locked {
+                if (guarded { sessions.applyLateReason(runId) } == true) lateEndReasons.incrementAndGet()
+            }
+        }
+    }
+
+    /**
+     * The screen turned on (any thread). If the buffer waits for the screen-off
+     * delay, it is written now: a list opened right away shows the flows of
+     * the last seconds (finding 40). Checked only under the lock: a check
+     * here could run between the writer's read of the screen and the arming
+     * of the 10 s timer, and miss it.
+     */
+    fun onScreenOn() {
+        scope.launch(writer) {
+            lock.withLock {
+                if (flushJob != null && armedForScreenOff) {
+                    screenOnFlushes.incrementAndGet()
+                    flushLocked()
+                }
+            }
+        }
+    }
+
+    /**
+     * The retention days changed (any thread): a run starts now, or, if one
+     * is going on with the old days, once more at its end.
+     */
+    fun requestRetention() = startRetention(rerunIfBusy = true)
+
+    /**
+     * Starts a retention run (process start, session start, flush after
+     * 24 h) unless one is going on. [rerunIfBusy]: a request that needs the
+     * days read again repeats the run at the end of the current one.
+     */
+    private fun startRetention(rerunIfBusy: Boolean) {
+        val retention = retention ?: return
+        if (!retentionRunning.compareAndSet(false, true)) {
+            if (rerunIfBusy) retentionRerun.set(true)
+            return
+        }
+        scope.launch(writer) {
+            try {
+                retention.run(clock()) { step -> lock.withLock { step() } }
+            } finally {
+                retentionRunning.set(false)
+                if (retentionRerun.getAndSet(false)) startRetention(rerunIfBusy = false)
+            }
+        }
     }
 
     override suspend fun consume(
@@ -171,6 +276,11 @@ class EventIngestor(
             lostFlows = lostFlows.get(),
             sessionsRecovered = sessionsRecovered.get(),
             pendingEvents = pending.get(),
+            appsWritten = appsWritten.get(),
+            echNamesWritten = echNamesWritten.get(),
+            screenOnFlushes = screenOnFlushes.get(),
+            echNamesDropped = echNamesDropped.get(),
+            lateEndReasons = lateEndReasons.get(),
         )
 
     private suspend fun locked(block: suspend () -> Unit) {
@@ -255,13 +365,16 @@ class EventIngestor(
                 dstPort = open.dst.port,
                 domain = open.domain,
                 domainSrc = open.rawDomainSrc,
+                dnsName = open.dnsName,
                 alpn = open.alpn,
                 ech = open.ech ?: false,
+                sniOuter = open.sniOuter,
                 cc = open.geo?.cc,
                 asn = open.geo?.asn,
                 asOrg = open.geo?.org,
                 startTs = open.ts,
-                screenOn = screenOn(),
+                // From memory, at the flow start (finding 40); app version and foreground at the flush.
+                screenOn = screen.isOnAt(open.ts),
                 upstream = Flow.UPSTREAM_DIRECT,
             )
         pendingEvents++
@@ -300,6 +413,18 @@ class EventIngestor(
                 DnsCorrelator.Query(event.ts).also { correlator.register(it, event.answers) }
             }
         dnsQueries += PendingDns(entity, query)
+        // The same rule as the names given back to the engine (EchFronts), and a cap per answer.
+        var kept = 0
+        for (name in event.ech) {
+            if (kept == MAX_ECH_NAMES_PER_EVENT || !EchFronts.isPlainName(name)) {
+                echNamesDropped.incrementAndGet()
+                continue
+            }
+            kept++
+            val seen = echNames.getOrPut(name) { longArrayOf(event.ts, event.ts) }
+            seen[0] = minOf(seen[0], event.ts)
+            seen[1] = maxOf(seen[1], event.ts)
+        }
         pendingEvents++
     }
 
@@ -313,7 +438,9 @@ class EventIngestor(
 
     private fun armTimer() {
         if (flushJob != null || pendingEvents == 0) return
-        val delayMs = policy.delayMs(screenOn())
+        val on = screen.isOn
+        val delayMs = policy.delayMs(on)
+        armedForScreenOff = !on
         flushJob =
             scope.launch(writer) {
                 delay(delayMs)
@@ -328,13 +455,18 @@ class EventIngestor(
     private suspend fun flushLocked() {
         flushJob?.cancel()
         flushJob = null
+        armedForScreenOff = false
         if (flows.isEmpty() && dnsQueries.isEmpty() && lateCorrelations.isEmpty()) return
-        val newFlows = ArrayList<FlowEntity>()
+        val now = clock()
+        val opened = ArrayList<FlowEntity>()
         val changes = ArrayList<FlowChanges>()
         for (flow in flows.values) {
             val entity = flow.entity
-            if (entity != null) newFlows += flow.merged(entity) else changes += flow.changes()
+            if (entity != null) opened += flow.merged(entity) else changes += flow.changes()
         }
+        val context = FlushContext(opened, now)
+        val newFlows = opened.map(context::complete)
+        val echSeen = echNames.map { (name, ts) -> EchNameSeen(name, ts[0], ts[1]) }
         val queries = dnsQueries.toList()
         val dnsRows =
             queries.map { p ->
@@ -346,22 +478,110 @@ class EventIngestor(
         flows.clear()
         dnsQueries.clear()
         lateCorrelations.clear()
+        echNames.clear()
         pendingEvents = 0
         pending.set(0)
 
         val result =
             guarded {
-                store.write(IngestBatch(newFlows, changes, dnsRows, correlations))
+                store.write(
+                    IngestBatch(
+                        newFlows = newFlows,
+                        flowChanges = changes,
+                        dnsQueries = dnsRows,
+                        dnsCorrelations = correlations,
+                        apps = context.apps,
+                        appVersions = context.versions,
+                        echNames = echSeen,
+                    ),
+                )
             }
+        if (retention?.isDue(now) == true) startRetention(rerunIfBusy = false)
         if (result == null) {
             eventsLostOnError.addAndGet(events.toLong())
             return
         }
+        writtenApps.putAll(context.resolved)
+        appsWritten.addAndGet(context.apps.size.toLong())
+        echNamesWritten.addAndGet(echSeen.size.toLong())
         flushes.incrementAndGet()
         flowsInserted.addAndGet((newFlows.size - result.duplicateFlows).toLong())
         duplicateFlows.addAndGet(result.duplicateFlows.toLong())
         orphanChanges.addAndGet(result.orphanChanges.toLong())
         result.dnsIds.forEachIndexed { i, id -> queries[i].query?.rowId = id }
+    }
+
+    /**
+     * App, version and foreground of the flows opened in one flush (on the
+     * writer: `PackageManager` and `UsageStatsManager` may block). Apps are
+     * written only when new or changed in this process.
+     */
+    private inner class FlushContext(
+        opened: List<FlowEntity>,
+        now: Long,
+    ) {
+        val apps = ArrayList<AppEntity>()
+        val versions = ArrayList<AppVersionEntity>()
+        val resolved = HashMap<Int, ResolvedApp>()
+
+        // Every UID of this flush resolved once (a degraded lookup is not cached by the resolver).
+        private val byUid = HashMap<Int, ResolvedApp>()
+        private val foregroundOn = foreground?.isAvailable(now) == true
+
+        // Queried only for a flow started with the screen on (ADR-045).
+        private val timeline =
+            if (foregroundOn && opened.any { it.screenOn && it.uid >= 0 }) foreground?.timeline(now) else null
+
+        init {
+            val resolver = this@EventIngestor.apps
+            if (resolver != null) {
+                // First flow of each UID in this flush: its firstSeen.
+                val firstStart = HashMap<Int, Long>()
+                for (flow in opened) {
+                    if (flow.uid < 0) continue
+                    firstStart[flow.uid] = minOf(firstStart[flow.uid] ?: Long.MAX_VALUE, flow.startTs)
+                }
+                for ((uid, startTs) in firstStart) {
+                    val app = resolver.resolve(uid)
+                    byUid[uid] = app
+                    if (writtenApps[uid] == app) continue
+                    // A degraded lookup (binder error) is written only as a new row and tried again next flush.
+                    if (!app.degraded) resolved[uid] = app
+                    apps += app.toEntity(firstSeen = startTs)
+                    versions += app.versionEntities(firstSeen = startTs)
+                }
+            }
+        }
+
+        fun complete(flow: FlowEntity): FlowEntity {
+            val resolver = this@EventIngestor.apps
+            val app =
+                if (flow.uid < 0 ||
+                    resolver == null
+                ) {
+                    null
+                } else {
+                    byUid.getOrPut(flow.uid) { resolver.resolve(flow.uid) }
+                }
+            return flow.copy(appVersionCode = app?.versionCode, appForeground = foregroundOf(flow, app))
+        }
+
+        /** Null without usage access; false with the screen off; null when the timeline does not know. */
+        private fun foregroundOf(
+            flow: FlowEntity,
+            app: ResolvedApp?,
+        ): Boolean? {
+            if (!foregroundOn) return null
+            if (!flow.screenOn) return false
+            if (app == null || app.packages.isEmpty()) return null
+            val packages = timeline?.at(flow.startTs) ?: return null
+            return app.packages.any { it in packages }
+        }
+    }
+
+    companion object {
+        /** ECH public names kept per `dns` event (an HTTPS answer has one or two). */
+        const val MAX_ECH_NAMES_PER_EVENT: Int = 16
     }
 
     private class PendingDns(
@@ -379,8 +599,10 @@ class EventIngestor(
         private var down = 0L
         private var domain: String? = null
         private var domainSrc: String? = null
+        private var dnsName: String? = null
         private var alpn: String? = null
         private var ech: Boolean? = null
+        private var sniOuter: String? = null
         private var echFront: String? = null
         private var cc: String? = null
         private var asn: Long? = null
@@ -393,8 +615,10 @@ class EventIngestor(
             counters(update.up, update.down)
             update.domain?.let { domain = it }
             update.rawDomainSrc?.let { domainSrc = it }
+            update.dnsName?.let { dnsName = it }
             update.alpn?.let { alpn = it }
             update.ech?.let { ech = it }
+            update.sniOuter?.let { sniOuter = it }
             update.echFront?.let { echFront = it }
             geo(update.geo)
         }
@@ -430,8 +654,10 @@ class EventIngestor(
                 bytesDown = maxOf(open.bytesDown, down),
                 domain = domain ?: open.domain,
                 domainSrc = domainSrc ?: open.domainSrc,
+                dnsName = dnsName ?: open.dnsName,
                 alpn = alpn ?: open.alpn,
                 ech = ech ?: open.ech,
+                sniOuter = sniOuter ?: open.sniOuter,
                 echFront = echFront ?: open.echFront,
                 cc = cc ?: open.cc,
                 asn = asn ?: open.asn,
@@ -448,8 +674,10 @@ class EventIngestor(
                 bytesDown = down,
                 domain = domain,
                 domainSrc = domainSrc,
+                dnsName = dnsName,
                 alpn = alpn,
                 ech = ech,
+                sniOuter = sniOuter,
                 echFront = echFront,
                 cc = cc,
                 asn = asn,

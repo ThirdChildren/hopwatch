@@ -14,6 +14,9 @@ import dev.hopwatch.AppGraph
 import dev.hopwatch.HopWatchApplication
 import dev.hopwatch.MainActivity
 import dev.hopwatch.R
+import dev.hopwatch.core.data.apps.PackageEvents
+import dev.hopwatch.core.data.context.ScreenMonitor
+import dev.hopwatch.core.data.context.isUsageAccessGranted
 import dev.hopwatch.core.engine.EngineConfig
 import dev.hopwatch.core.engine.EngineState
 import dev.hopwatch.core.engine.StartResult
@@ -46,11 +49,16 @@ import java.io.PrintWriter
  * - stop: [ACTION_STOP], [onRevoke], a fatal engine error or [onDestroy].
  *   `EngineClient.stop()` → `stopForeground` → `stopSelf`. The engine owns
  *   and closes the fd: the service never does.
+ * - context (docs/plans/M1.md, P8b): while a session runs the service keeps
+ *   the screen receiver ([ScreenMonitor], ADR-045) and the package receiver
+ *   ([PackageEvents], cache of the app names and versions) registered.
  */
 class HopVpnService : VpnService() {
     private lateinit var graph: AppGraph
     private lateinit var controller: VpnController
     private lateinit var networkMonitor: NetworkMonitor
+    private lateinit var screenMonitor: ScreenMonitor
+    private lateinit var packageEvents: PackageEvents
     private val serviceJob = SupervisorJob()
     private val scope = CoroutineScope(serviceJob + Dispatchers.Main.immediate)
 
@@ -75,6 +83,9 @@ class HopVpnService : VpnService() {
         val connectivity = getSystemService(ConnectivityManager::class.java)
         controller = VpnController(this, connectivity)
         networkMonitor = NetworkMonitor(connectivity) { graph.engineClient.onNetworkChanged() }
+        screenMonitor = ScreenMonitor(this, graph.screenState)
+        val resolver = graph.appResolver
+        packageEvents = PackageEvents(this) { resolver.invalidate() }
     }
 
     override fun onStartCommand(
@@ -113,6 +124,7 @@ class HopVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        stopContextMonitors()
         if (!stopping) {
             stopping = true
             networkMonitor.stop()
@@ -151,6 +163,14 @@ class HopVpnService : VpnService() {
         writer.println("stats: $stats")
         writer.println("pipeline: ${graph.engineClient.pipelineStats()}")
         writer.println("ingest: ${graph.ingestor.stats()}")
+        writer.println(
+            "context: screenOn=${graph.screenState.isOn} screenChanges=${graph.screenState.changeCount} " +
+                "foregroundApps=${foregroundAppsStatus()} foregroundQueries=${graph.foregroundQueries} " +
+                "appLookups=${graph.appResolver.lookups}",
+        )
+        with(graph.retention) {
+            writer.println("retention: runs=$runs errors=$errors lastRunTs=$lastRunTs last=$lastResult")
+        }
         val db =
             runBlocking {
                 withTimeoutOrNull(DUMP_TIMEOUT_MS) {
@@ -182,11 +202,16 @@ class HopVpnService : VpnService() {
         graph.notifications.cancelError()
         graph.vpnState.set(VpnState.Starting)
         enterForeground(showStopAction = !isAlwaysOn())
+        // Before the engine: the first flow_open already reads the screen state from memory.
+        screenMonitor.start()
+        packageEvents.start()
         session = scope.launch { runSession() }
     }
 
     private suspend fun runSession() {
-        val config = EngineConfig.forBuild(debuggable = graph.debuggable, mtu = tunConfig.mtu)
+        // ADR-075: the ECH public names of the previous runs; empty after a short timeout or an error.
+        val echFronts = graph.echFronts.load()
+        val config = EngineConfig.forBuild(debuggable = graph.debuggable, mtu = tunConfig.mtu, echFronts = echFronts)
         val result = graph.engineClient.start(config, controller, ::establishTun)
         val runId =
             when (result) {
@@ -226,7 +251,8 @@ class HopVpnService : VpnService() {
                 .first { it.runId == runId }
         Log.w(TAG, "engine stopped by a fatal error: ${failure.code}")
         if (prepare(this) != null) {
-            // The TUN died because the VPN was taken away, not because of a bug.
+            // The TUN died because the VPN was taken away, not because of a bug. The
+            // session may already be closed as `fatal`: the ingestor corrects it (finding 37).
             noteEndReason(SessionEndReason.REVOKE)
             stopVpn(VpnState.Off)
         } else {
@@ -262,6 +288,7 @@ class HopVpnService : VpnService() {
         if (stopping) return
         stopping = true
         networkMonitor.stop()
+        stopContextMonitors()
         session?.cancel()
         graph.vpnState.set(VpnState.Stopping)
         val client = graph.engineClient
@@ -274,6 +301,23 @@ class HopVpnService : VpnService() {
                 graph.vpnState.set(final)
             }
         }
+    }
+
+    private fun stopContextMonitors() {
+        screenMonitor.stop()
+        packageEvents.stop()
+    }
+
+    /** `enabled`/`granted` of `appForeground` (ADR-045), for `dumpsys`; a binder call, on the dump thread. */
+    private fun foregroundAppsStatus(): String {
+        val enabled =
+            try {
+                graph.settings.current().foregroundAppsEnabled
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "settings unreadable: ${e.javaClass.simpleName}")
+                false
+            }
+        return "enabled=$enabled,granted=${isUsageAccessGranted(this)}"
     }
 
     /**

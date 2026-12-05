@@ -63,7 +63,10 @@ class EngineClientTest {
 
             assertEquals(StartResult.Started(runId = 1), result)
             assertEquals(42, binding.startedFd)
-            assertEquals("""{"mtu":1500,"logLevel":"warn","batchIntervalMs":500}""", binding.startedConfig)
+            assertEquals(
+                """{"mtu":1500,"logLevel":"warn","batchIntervalMs":500,"echFronts":[]}""",
+                binding.startedConfig,
+            )
             assertEquals(EngineState.Running(runId = 1), client.state.value)
         }
 

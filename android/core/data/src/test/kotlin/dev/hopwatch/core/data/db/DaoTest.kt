@@ -53,8 +53,10 @@ class DaoTest {
                     bytesDown = 20,
                     domain = null,
                     domainSrc = null,
+                    dnsName = "cdn.example",
                     alpn = "h2",
                     ech = true,
+                    sniOuter = "outer.example",
                     echFront = "front.example",
                     cc = null,
                     asn = 64_500,
@@ -69,8 +71,10 @@ class DaoTest {
                 bytesDown = 30,
                 domain = null,
                 domainSrc = null,
+                dnsName = null,
                 alpn = null,
                 ech = null,
+                sniOuter = null,
                 echFront = null,
                 cc = null,
                 asn = null,
@@ -86,8 +90,10 @@ class DaoTest {
                 bytesDown = 0,
                 domain = null,
                 domainSrc = null,
+                dnsName = null,
                 alpn = null,
                 ech = null,
+                sniOuter = null,
                 echFront = null,
                 cc = null,
                 asn = null,
@@ -106,6 +112,8 @@ class DaoTest {
             assertEquals("h2", stored.alpn)
             assertEquals(true, stored.ech)
             assertEquals("front.example", stored.echFront)
+            assertEquals("outer.example", stored.sniOuter)
+            assertEquals("cdn.example", stored.dnsName)
             assertEquals("US", stored.cc)
             assertEquals(64_500L, stored.asn)
             assertEquals(9_000L, stored.endTs)
@@ -122,8 +130,10 @@ class DaoTest {
                     bytesDown = 1,
                     domain = null,
                     domainSrc = null,
+                    dnsName = null,
                     alpn = null,
                     ech = null,
+                    sniOuter = null,
                     echFront = null,
                     cc = null,
                     asn = null,

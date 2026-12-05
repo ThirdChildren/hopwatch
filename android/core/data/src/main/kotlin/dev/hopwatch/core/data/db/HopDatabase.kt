@@ -8,12 +8,16 @@ import androidx.room3.Room
 import androidx.room3.RoomDatabase
 import androidx.room3.paging.PagingSourceDaoReturnTypeConverter
 import androidx.sqlite.driver.AndroidSQLiteDriver
+import dev.hopwatch.core.data.db.dao.AppDao
 import dev.hopwatch.core.data.db.dao.DnsQueryDao
+import dev.hopwatch.core.data.db.dao.EchPublicNameDao
 import dev.hopwatch.core.data.db.dao.FlowDao
+import dev.hopwatch.core.data.db.dao.RetentionDao
 import dev.hopwatch.core.data.db.dao.SessionDao
 import dev.hopwatch.core.data.db.entities.AppEntity
 import dev.hopwatch.core.data.db.entities.AppVersionEntity
 import dev.hopwatch.core.data.db.entities.DnsQueryEntity
+import dev.hopwatch.core.data.db.entities.EchPublicNameEntity
 import dev.hopwatch.core.data.db.entities.FlowEntity
 import dev.hopwatch.core.data.db.entities.ReferenceSnapshotEntity
 import dev.hopwatch.core.data.db.entities.SessionEntity
@@ -32,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
         AppVersionEntity::class,
         FlowEntity::class,
         DnsQueryEntity::class,
+        EchPublicNameEntity::class,
         ReferenceSnapshotEntity::class,
     ],
     version = HopDatabase.VERSION,
@@ -44,6 +49,12 @@ abstract class HopDatabase : RoomDatabase() {
     abstract fun flowDao(): FlowDao
 
     abstract fun dnsQueryDao(): DnsQueryDao
+
+    abstract fun appDao(): AppDao
+
+    abstract fun echPublicNameDao(): EchPublicNameDao
+
+    abstract fun retentionDao(): RetentionDao
 
     companion object {
         const val VERSION: Int = 1

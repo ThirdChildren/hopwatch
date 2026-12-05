@@ -6,9 +6,11 @@ import dev.hopwatch.core.data.db.AnswersJson
 import dev.hopwatch.core.data.db.HopDatabase
 import dev.hopwatch.core.data.db.dao.DnsStatsRow
 import dev.hopwatch.core.data.db.dao.FlowStatsRow
+import dev.hopwatch.core.data.db.entities.AppEntity
 import dev.hopwatch.core.data.db.entities.DnsQueryEntity
 import dev.hopwatch.core.data.db.entities.FlowEntity
 import dev.hopwatch.core.data.db.entities.SessionEntity
+import dev.hopwatch.core.model.App
 import dev.hopwatch.core.model.CloseReason
 import dev.hopwatch.core.model.DnsQuery
 import dev.hopwatch.core.model.DnsUidSource
@@ -29,6 +31,9 @@ class FlowRepository(
     ): PagingSource<Int, FlowEntity> = db.flowDao().pageByStart(fromTs, toTs)
 
     suspend fun flow(id: Long): Flow? = db.flowDao().get(id)?.toModel()
+
+    /** The app of [uid]; null for UID -1 and for a UID never seen in a flow. */
+    suspend fun app(uid: Int): App? = db.appDao().get(uid)?.toModel()
 
     /**
      * Counts and percentages for `dumpsys` (riga `db:`, docs/plans/M1.md §5):
@@ -51,6 +56,7 @@ class FlowRepository(
             publicWithGeo += row.withGeo
         }
         val dns = db.dnsQueryDao()
+        val apps = db.appDao()
         return DbDiagnostics(
             sessions = db.sessionDao().count().toLong(),
             openSessions =
@@ -65,6 +71,9 @@ class FlowRepository(
             publicWithGeoDay = publicWithGeo,
             dnsAll = dns.stats(Long.MIN_VALUE),
             dnsDay = dns.stats(since),
+            apps = apps.count(),
+            appVersions = apps.countVersions(),
+            echPublicNames = db.echPublicNameDao().count(),
             fileBytes = fileBytes,
         )
     }
@@ -84,14 +93,20 @@ data class DbDiagnostics(
     val publicWithGeoDay: Long,
     val dnsAll: DnsStatsRow,
     val dnsDay: DnsStatsRow,
+    val apps: Long,
+    val appVersions: Long,
+    val echPublicNames: Long,
     val fileBytes: Long,
 ) {
     override fun toString(): String =
         with(flowsDay) {
             "sessions=$sessions (open $openSessions) flows=${flowsAll.flows} (open ${flowsAll.open}, " +
-                "lost ${flowsAll.lost}) dns=${dnsAll.queries} size=${fileBytes / KIB}KiB | 24h: flows=$flows " +
+                "lost ${flowsAll.lost}) dns=${dnsAll.queries} apps=$apps versions=$appVersions " +
+                "echNames=$echPublicNames size=${fileBytes / KIB}KiB | 24h: flows=$flows " +
                 "uid=${pct(uidKnown, flows)} domain=${pct(withDomain, flows)} " +
-                "tcp443Domain=${pct(tcp443WithDomain, tcp443)} ech=$ech dialFailed=$dialFailed lost=$lost " +
+                "tcp443Domain=${pct(tcp443WithDomain, tcp443)} ech=$ech sniOuter=$sniOuter dnsName=$dnsName " +
+                "dialFailed=$dialFailed lost=$lost version=${pct(withVersion, flows)} " +
+                "screenOn=$screenOn fg=$foreground/$foregroundKnown " +
                 "publicGeo=${pct(publicWithGeoDay, publicFlowsDay)}/$publicFlowsDay " +
                 "dns=${dnsDay.queries} (owner ${dnsDay.owner}, correlated ${dnsDay.correlated}, " +
                 "passive ${dnsDay.passive}, engine ${dnsDay.engineAnswers})"
@@ -119,8 +134,10 @@ fun FlowEntity.toModel(): Flow =
         dstPort = dstPort,
         domain = domain,
         domainSource = DomainSource.fromWire(domainSrc),
+        dnsName = dnsName,
         alpn = alpn,
         ech = ech,
+        sniOuter = sniOuter,
         echFront = echFront,
         countryCode = cc,
         asn = asn,
@@ -162,4 +179,15 @@ fun SessionEntity.toModel(): Session =
         engineVersion = engineVersion,
         appVersionName = appVersionName,
         endReason = SessionEndReason.fromWire(endReason),
+    )
+
+fun AppEntity.toModel(): App =
+    App(
+        uid = uid,
+        packageName = packageName,
+        name = name,
+        label = label,
+        userId = userId,
+        isSystem = isSystem,
+        firstSeen = firstSeen,
     )

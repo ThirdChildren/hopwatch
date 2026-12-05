@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.hopwatch.core.data.ingest
 
+import dev.hopwatch.core.data.db.entities.AppEntity
+import dev.hopwatch.core.data.db.entities.AppVersionEntity
 import dev.hopwatch.core.data.db.entities.DnsQueryEntity
 import dev.hopwatch.core.data.db.entities.FlowEntity
 
@@ -14,8 +16,10 @@ data class FlowChanges(
     val bytesDown: Long,
     val domain: String? = null,
     val domainSrc: String? = null,
+    val dnsName: String? = null,
     val alpn: String? = null,
     val ech: Boolean? = null,
+    val sniOuter: String? = null,
     val echFront: String? = null,
     val cc: String? = null,
     val asn: Long? = null,
@@ -31,15 +35,29 @@ data class DnsCorrelation(
     val uid: Int,
 )
 
+/** An ECH `public_name` seen in the DNS answers of one flush, between [firstSeen] and [lastSeen] (ADR-075). */
+data class EchNameSeen(
+    val name: String,
+    val firstSeen: Long,
+    val lastSeen: Long,
+)
+
 /** Everything one flush writes, in a single transaction. */
 data class IngestBatch(
     val newFlows: List<FlowEntity> = emptyList(),
     val flowChanges: List<FlowChanges> = emptyList(),
     val dnsQueries: List<DnsQueryEntity> = emptyList(),
     val dnsCorrelations: List<DnsCorrelation> = emptyList(),
+    /** Apps new to this process or changed since they were written: inserted, or updated keeping `firstSeen`. */
+    val apps: List<AppEntity> = emptyList(),
+    /** Inserted unless already known (the first `firstSeen` stays). */
+    val appVersions: List<AppVersionEntity> = emptyList(),
+    val echNames: List<EchNameSeen> = emptyList(),
 ) {
     val isEmpty: Boolean
-        get() = newFlows.isEmpty() && flowChanges.isEmpty() && dnsQueries.isEmpty() && dnsCorrelations.isEmpty()
+        get() =
+            newFlows.isEmpty() && flowChanges.isEmpty() && dnsQueries.isEmpty() && dnsCorrelations.isEmpty() &&
+                apps.isEmpty() && appVersions.isEmpty() && echNames.isEmpty()
 }
 
 /** Result of [IngestStore.write]. */
@@ -76,6 +94,13 @@ interface IngestStore {
     ): Int
 
     suspend fun openSessionIds(): List<Long>
+
+    /** Changes the reason of a closed session from [fromReason] to [toReason]; returns the rows changed. */
+    suspend fun amendEndReason(
+        sessionId: Long,
+        fromReason: String,
+        toReason: String,
+    ): Int
 
     /** Last instant the session is known to be alive (see [dev.hopwatch.core.data.db.dao.SessionDao.lastKnownTs]). */
     suspend fun lastKnownTs(sessionId: Long): Long?

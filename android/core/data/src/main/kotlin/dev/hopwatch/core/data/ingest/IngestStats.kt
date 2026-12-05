@@ -27,4 +27,17 @@ data class IngestStats(
     val sessionsRecovered: Long,
     /** Events buffered now, not yet written. */
     val pendingEvents: Long,
+    /** Rows of `apps` written (new UIDs, or changed after an update). */
+    val appsWritten: Long = 0,
+    /** ECH public names written to `ech_public_names` (with repeats across flushes). */
+    val echNamesWritten: Long = 0,
+    /** Flushes brought forward by SCREEN_ON during a screen-off wait (finding 40). */
+    val screenOnFlushes: Long = 0,
+    /** Closed sessions whose reason was corrected afterwards (`fatal` → `revoke`, finding 37). */
+    val lateEndReasons: Long = 0,
+    /**
+     * ECH public names of `dns` events dropped: not a plain host name, or
+     * beyond [EventIngestor.MAX_ECH_NAMES_PER_EVENT].
+     */
+    val echNamesDropped: Long = 0,
 )

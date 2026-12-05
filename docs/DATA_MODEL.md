@@ -29,7 +29,9 @@ Una riga per esecuzione del motore (avvio della VPN).
 | label | TEXT | etichetta mostrata |
 | userId | INT | profilo |
 | isSystem | BOOL | `uid % 100000` < 10000 o `FLAG_SYSTEM` |
-| firstSeen | INT ms | |
+| firstSeen | INT ms | `startTs` del primo flusso scritto, mai aggiornato |
+
+Una riga per UID visto in un flusso (mai per UID -1), scritta al flush dal writer dell'ingestor (ADR-076). `packageName` solo se l'UID ha un solo package; per un `sharedUserId` `null`, con l'etichetta del primo package in ordine alfabetico; per gli UID di sistema `label` = `name`. Una ricerca su `PackageManager` fallita per un errore binder non va in cache e non sostituisce mai una riga che ha un package con una che non ce l'ha. La cache UID→app (2048 voci) si svuota a `PACKAGE_ADDED/REPLACED/REMOVED` e a ogni avvio della VPN.
 
 ### `app_versions`
 | campo | tipo | note |
@@ -37,7 +39,9 @@ Una riga per esecuzione del motore (avvio della VPN).
 | packageName | TEXT | PK composta (packageName, versionCode) |
 | versionCode | INT | |
 | versionName | TEXT | |
-| firstSeen | INT ms | primo flusso visto con questa versione (o `PACKAGE_REPLACED`) |
+| firstSeen | INT ms | primo flusso scritto con questa versione |
+
+Una riga per versione vista; per i `sharedUserId` una per package; nessuna per gli UID di sistema. `flows.appVersionCode` = `longVersionCode` al flush, `null` per UID -1, UID di sistema e `sharedUserId` (ADR-076).
 
 ### `flows`
 | campo | tipo | note |
@@ -63,8 +67,8 @@ Una riga per esecuzione del motore (avvio della VPN).
 | startTs | INT ms | = `flow_open.ts`, arrivo del primo pacchetto del flusso (SYN o primo datagramma), ms epoch UTC |
 | endTs | INT ms? | `null` se aperto |
 | bytesUp / bytesDown | INT | contatori assoluti dell'ultimo evento |
-| screenOn | BOOL | all'apertura (ADR-045); fino a P8b stato al momento della scrittura, da P8b stato a `startTs` |
-| appForeground | BOOL? | all'apertura; `null` senza "Accesso all'utilizzo" |
+| screenOn | BOOL | stato dello schermo a `startTs`, dalla cronologia di `ScreenState` (ultimi 64 cambi, receiver `SCREEN_ON/OFF` più `isInteractive` all'avvio della VPN; ADR-045, ADR-077) |
+| appForeground | BOOL? | a `startTs` (ADR-045, ADR-077): `null` senza "Accesso all'utilizzo" (impostazione di HopWatch spenta, default, o permesso non concesso; riletto al più ogni 30 s e al ritorno nelle Impostazioni); 0 con lo schermo spento a `startTs` (certo, senza interrogare `UsageStatsManager`); altrimenti 1 se un package dell'UID aveva un'activity in RESUMED a `startTs`, 0 se no; `null` se la cronologia non sa (nessun RESUMED nei 30 minuti iniziali, UID senza package visibili, errore) |
 | upstream | TEXT | `direct` (`wireguard` da M5) |
 | closeReason | TEXT? | `fin`, `rst`, `idle`, `network_change`, `stop`, `error`, `dial_failed` (motore) e `lost` (Kotlin); UDP mai `fin`/`rst` (ADR-063) |
 | dialError | TEXT? | con `dial_failed`: `refused`, `timeout`, `unreachable`, `permission`, `other`, `protect` |
@@ -102,7 +106,7 @@ Indici: `(ts)`, `(qname)`.
 | firstSeen | INT ms | prima risposta che lo pubblica |
 | lastSeen | INT ms | ultima risposta che lo pubblica (upsert dall'ingestor) |
 
-A `Start` si passano i nomi più recenti per `lastSeen`, al massimo 1024 e 32 KiB di JSON. Mai nello snapshot né in un export.
+Upsert nella transazione del flush (insert IGNORE, poi `firstSeen = MIN`, `lastSeen = MAX`: SQLite 3.22 dell'API 29 non ha UPSERT). Si salvano solo nomi `[a-z0-9._-]` di 1–253 caratteri, al massimo 16 per evento; gli scarti si contano in `echNamesDropped` (riga `ingest:` di `dumpsys`). A ogni avvio della VPN si passano i nomi con `lastSeen` negli ultimi min(retention, 30) giorni, dal più recente, al massimo 1024 e 32 KiB di JSON; la lettura ha un timeout di 500 ms e non ritarda mai l'avvio (lista vuota su errore o timeout). Mai nello snapshot né in un export.
 
 ### `reference_snapshots` (scheda 11)
 | campo | tipo | note |
@@ -120,10 +124,10 @@ Riga di `flows` ≈ 200 B più i 7 indici ≈ 400 B; `dns_queries` ≈ 230 B con
 
 ## Retention (M1, ADR-044)
 - `flows` e `dns_queries`: 30 giorni di default, configurabili 7–365.
-- Job nel writer al massimo una volta ogni 24 h e all'avvio di una sessione, a blocchi di 5000 righe; nessun WorkManager.
+- Job nel writer dell'ingestor (ADR-078): all'avvio del processo (dopo il recupero delle sessioni, anche con la VPN spenta), a ogni inizio di sessione, a un flush se sono passate 24 h dall'ultima esecuzione **riuscita** (o se l'orologio è tornato indietro) e subito quando l'utente cambia i giorni; se una run è in corso ne segue un'altra con i giorni riletti; dopo un errore si ritenta non prima di 1 h. Blocchi di 5000 righe, ciascuno con il lock dell'ingestor; solo flussi chiusi (`endTs` non null). Nessun WorkManager né timer.
 - `cutoff = min(now − giorni, inizio della registrazione di riferimento attiva)`: durante una registrazione non si cancella nulla del periodo.
 - `ech_public_names`: righe con `lastSeen` più vecchio di min(giorni di retention, 30) cancellate dallo stesso job (ADR-075), anche durante una registrazione di riferimento.
-- `sessions`, `apps`, `app_versions`, `reference_snapshots`: non toccate dalla retention (le elimina l'utente).
+- `sessions`, `apps`, `app_versions`, `reference_snapshots`: non toccate dalla retention (le elimina l'utente; l'azione "Elimina tutti i dati" è un punto aperto, `docs/plans/M1.md` §13); il testo della retention nelle Impostazioni lo dice.
 
 ## Tabelle previste nelle milestone successive
 Non esistono nella versione 1: arrivano ciascuna con una versione nuova dello schema e una migrazione.

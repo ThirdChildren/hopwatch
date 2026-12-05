@@ -19,9 +19,13 @@ data class Flow(
     val dstPort: Int,
     val domain: String?,
     val domainSource: DomainSource,
+    /** Name of the engine's IP→name cache, kept even when [domain] comes from elsewhere (ADR-075). */
+    val dnsName: String?,
     val alpn: String?,
     val ech: Boolean,
-    /** Outer name of an ECH ClientHello known as an ECH `public_name` (ADR-066). */
+    /** Outer `server_name` of an ECH ClientHello, front or not (ADR-075). */
+    val sniOuter: String?,
+    /** Outer name of an ECH ClientHello known as an ECH front: usually not the destination (ADR-066, ADR-075). */
     val echFront: String?,
     val countryCode: String?,
     val asn: Long?,
@@ -67,6 +71,22 @@ data class DnsQuery(
     /** `resolver`, `engine` or `block` (ADR-051). */
     val origin: String,
     val latencyMs: Long?,
+)
+
+/**
+ * The app behind a UID (docs/DATA_MODEL.md, `apps`). [packageName] is null
+ * for system UIDs and for UIDs shared by several packages (`sharedUserId`):
+ * then [name] is `PackageManager.getNameForUid` (`android.uid.system:1000`).
+ * UID -1 has no row: the UI shows it as an unknown app.
+ */
+data class App(
+    val uid: Int,
+    val packageName: String?,
+    val name: String,
+    val label: String,
+    val userId: Int,
+    val isSystem: Boolean,
+    val firstSeen: Long,
 )
 
 /** One run of the engine (docs/DATA_MODEL.md, `sessions`). */

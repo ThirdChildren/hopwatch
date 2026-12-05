@@ -82,7 +82,7 @@ public data class FlowEndpoint(
 
 /**
  * Where the flow name comes from (`domainSrc`). Priority, applied by the
- * engine: SNI > HTTP > DNS > SNI_OUTER (ADR-066).
+ * engine: SNI > HTTP > SNI_OUTER > DNS (ADR-075, which changes ADR-066).
  */
 public enum class DomainSource(
     internal val wire: String,
@@ -92,9 +92,9 @@ public enum class DomainSource(
     DNS("dns"),
 
     /**
-     * Outer `server_name` of a ClientHello with ECH, used only for a flow
-     * without another name: an uncertain name (with ECH GREASE usually the
-     * real one). A name from DNS arriving later replaces it (ADR-066).
+     * Outer `server_name` of a ClientHello with ECH that is not a known ECH
+     * front: it names the flow like a plain SNI and wins over a name from
+     * DNS (with ECH GREASE, the common case, it is the real name; ADR-075).
      */
     SNI_OUTER("sni_outer"),
     NONE("none"),
@@ -151,8 +151,12 @@ public data class FlowOpen(
     public val uid: Int = UNKNOWN_UID,
     public val domain: String? = null,
     @SerialName("domainSrc") public val rawDomainSrc: String = "none",
+    /** Name of the engine's IP→name cache for the destination, kept even when [domain] comes from elsewhere (ADR-075). */
+    public val dnsName: String? = null,
     public val alpn: String? = null,
     public val ech: Boolean? = null,
+    /** Outer `server_name` of an ECH ClientHello, always kept (ADR-075). */
+    public val sniOuter: String? = null,
     public val geo: FlowGeo? = null,
 ) : EngineEvent {
     /** The app side of the flow in the TUN. */
@@ -174,9 +178,11 @@ public data class FlowOpen(
 /**
  * `flow_update`: absolute counters (never deltas) and the metadata that
  * changed since the previous event of the flow (null when unchanged).
- * [echFront]: outer name of an ECH ClientHello that is a known ECH
- * `public_name` (the front server, not the destination; ADR-066); it never
- * becomes [domain].
+ * [echFront]: outer name of an ECH ClientHello that is a known ECH front
+ * (usually not the destination; ADR-066, ADR-075); it never becomes
+ * [domain]. [sniOuter]: the outer name of an ECH ClientHello, front or not;
+ * [dnsName]: the name of the IP→name cache when it arrives after
+ * `flow_open`. Both are always kept (ADR-075).
  */
 @Serializable
 public data class FlowUpdate(
@@ -189,6 +195,8 @@ public data class FlowUpdate(
     public val alpn: String? = null,
     public val ech: Boolean? = null,
     public val echFront: String? = null,
+    public val sniOuter: String? = null,
+    public val dnsName: String? = null,
     public val geo: FlowGeo? = null,
 ) : EngineEvent {
     public val domainSrc: DomainSource? get() = rawDomainSrc?.let(DomainSource::fromWire)
@@ -220,7 +228,10 @@ public data class FlowClose(
 /**
  * `dns`: one per answer, from the fake DNS (`via: fake`) or observed on an
  * app's UDP/53 flow (`via: passive`, with [flowId]). [uid] is only reliable
- * for app UIDs (>= 10000, ADR-039 point 6).
+ * for app UIDs (>= 10000, ADR-039 point 6). [ech]: the ECH `public_name`s
+ * found in the `HTTPS`/`SVCB` records of the answer (at most 16, from P5b);
+ * Kotlin saves them in `ech_public_names` and passes them back with
+ * `echFronts` at every start (ADR-075).
  */
 @Serializable
 public data class DnsEvent(
@@ -238,6 +249,7 @@ public data class DnsEvent(
     public val origin: String,
     @SerialName("ms") public val latencyMs: Long? = null,
     public val flowId: Long? = null,
+    public val ech: List<String> = emptyList(),
 ) : EngineEvent {
     init {
         require(rcode >= 0) { "bad rcode" }

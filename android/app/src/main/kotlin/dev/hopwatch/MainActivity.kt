@@ -21,6 +21,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import dev.hopwatch.ui.HopWatchApp
 import dev.hopwatch.ui.home.HomeEffect
 import dev.hopwatch.ui.home.HomeViewModel
+import dev.hopwatch.ui.settings.SettingsEffect
+import dev.hopwatch.ui.settings.SettingsViewModel
 import dev.hopwatch.ui.theme.HopWatchTheme
 import dev.hopwatch.vpn.HopVpnService
 import dev.hopwatch.vpn.NetworkAccess
@@ -31,7 +33,9 @@ import kotlinx.coroutines.launch
  * consent dialog, the runtime permissions (POST_NOTIFICATIONS on API 33+,
  * ACCESS_LOCAL_NETWORK on API 37+, after the app's explanation), the service
  * intents and the Settings pages (docs/plans/M0.md, P6a: prepare → consent →
- * permissions → startService). Decisions are taken by [HomeViewModel].
+ * permissions → startService), and the system pages the settings link to
+ * ("Usage access"). Decisions are taken by [HomeViewModel] and
+ * [SettingsViewModel].
  */
 class MainActivity : ComponentActivity() {
     // checkSelfPermission alone misses the GrapheneOS revocation (ADR-037).
@@ -45,6 +49,10 @@ class MainActivity : ComponentActivity() {
                 Build.VERSION.SDK_INT < API_LOCAL_NETWORK_PERMISSION || isGranted(PERMISSION_ACCESS_LOCAL_NETWORK)
             },
         )
+    }
+
+    private val settingsViewModel: SettingsViewModel by viewModels {
+        SettingsViewModel.factory(graph = (application as HopWatchApplication).graph)
     }
 
     private val vpnConsent =
@@ -65,7 +73,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             HopWatchTheme {
-                HopWatchApp(homeViewModel = homeViewModel)
+                HopWatchApp(
+                    homeViewModel = homeViewModel,
+                    settingsViewModel = settingsViewModel,
+                )
             }
         }
         lifecycleScope.launch {
@@ -73,11 +84,33 @@ class MainActivity : ComponentActivity() {
                 homeViewModel.effects.collect(::handle)
             }
         }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                settingsViewModel.effects.collect(::handle)
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
         homeViewModel.onResumed()
+        settingsViewModel.onResumed()
+    }
+
+    private fun handle(effect: SettingsEffect) {
+        when (effect) {
+            SettingsEffect.OpenUsageAccessSettings -> openUsageAccessSettings()
+        }
+    }
+
+    /** The page of HopWatch when the system supports it, the list of apps otherwise. */
+    private fun openUsageAccessSettings() {
+        val forApp = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.fromParts("package", packageName, null))
+        try {
+            startActivity(forApp)
+        } catch (_: ActivityNotFoundException) {
+            openSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+        }
     }
 
     private fun handle(effect: HomeEffect) {

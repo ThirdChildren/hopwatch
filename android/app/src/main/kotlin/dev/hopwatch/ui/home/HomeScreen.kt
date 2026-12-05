@@ -46,6 +46,7 @@ import dev.hopwatch.vpn.VpnState
 fun HomeRoute(
     viewModel: HomeViewModel,
     onOpenAbout: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -59,6 +60,7 @@ fun HomeRoute(
                 onOpenVpnSettings = viewModel::onOpenVpnSettingsClicked,
                 onLocalNetworkRationaleAnswered = viewModel::onLocalNetworkRationaleAnswered,
                 onOpenAbout = onOpenAbout,
+                onOpenSettings = onOpenSettings,
             ),
         modifier = modifier,
     )
@@ -72,6 +74,7 @@ data class HomeActions(
     val onOpenVpnSettings: () -> Unit = {},
     val onLocalNetworkRationaleAnswered: (proceed: Boolean) -> Unit = {},
     val onOpenAbout: () -> Unit = {},
+    val onOpenSettings: () -> Unit = {},
 )
 
 @Composable
@@ -103,6 +106,9 @@ fun HomeScreen(
             state.stats?.let { StatsCard(stats = it) }
             EngineCard(status = state.engine)
             LimitsCard()
+            TextButton(onClick = actions.onOpenSettings) {
+                Text(text = stringResource(R.string.home_settings))
+            }
             TextButton(onClick = actions.onOpenAbout) {
                 Text(text = stringResource(R.string.home_about))
             }

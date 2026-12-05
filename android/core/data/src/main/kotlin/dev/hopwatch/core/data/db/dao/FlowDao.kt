@@ -33,8 +33,10 @@ interface FlowDao {
             bytesDown = MAX(bytesDown, :bytesDown),
             domain = COALESCE(:domain, domain),
             domainSrc = COALESCE(:domainSrc, domainSrc),
+            dnsName = COALESCE(:dnsName, dnsName),
             alpn = COALESCE(:alpn, alpn),
             ech = COALESCE(:ech, ech),
+            sniOuter = COALESCE(:sniOuter, sniOuter),
             echFront = COALESCE(:echFront, echFront),
             cc = COALESCE(:cc, cc),
             asn = COALESCE(:asn, asn),
@@ -51,8 +53,10 @@ interface FlowDao {
         bytesDown: Long,
         domain: String?,
         domainSrc: String?,
+        dnsName: String?,
         alpn: String?,
         ech: Boolean?,
+        sniOuter: String?,
         echFront: String?,
         cc: String?,
         asn: Long?,
@@ -102,7 +106,13 @@ interface FlowDao {
                 AND domain IS NOT NULL), 0) AS tcp443WithDomain,
             COALESCE(SUM(ech), 0) AS ech,
             COALESCE(SUM(closeReason = 'dial_failed'), 0) AS dialFailed,
-            COALESCE(SUM(closeReason = 'lost'), 0) AS lost
+            COALESCE(SUM(closeReason = 'lost'), 0) AS lost,
+            COALESCE(SUM(screenOn), 0) AS screenOn,
+            COALESCE(SUM(appForeground = 1), 0) AS foreground,
+            COALESCE(SUM(appForeground IS NOT NULL), 0) AS foregroundKnown,
+            COALESCE(SUM(appVersionCode IS NOT NULL), 0) AS withVersion,
+            COALESCE(SUM(sniOuter IS NOT NULL), 0) AS sniOuter,
+            COALESCE(SUM(dnsName IS NOT NULL), 0) AS dnsName
         FROM flows WHERE startTs >= :sinceTs
         """,
     )
@@ -126,6 +136,15 @@ data class FlowStatsRow(
     val ech: Long,
     val dialFailed: Long,
     val lost: Long,
+    /** Flows started with the screen on (ScreenState at startTs, P8b). */
+    val screenOn: Long = 0,
+    /** appForeground = true; [foregroundKnown]: not null (usage access granted and enabled). */
+    val foreground: Long = 0,
+    val foregroundKnown: Long = 0,
+    /** Flows with the app version (single-package app UIDs). */
+    val withVersion: Long = 0,
+    val sniOuter: Long = 0,
+    val dnsName: Long = 0,
 )
 
 data class GeoByDestinationRow(

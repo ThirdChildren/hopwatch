@@ -19,6 +19,10 @@ Target: **Pixel con GrapheneOS**, senza Google Play in sandbox (per ora), senza 
 - **"VPN sempre attiva" / "Blocca connessioni senza VPN"**: `isAlwaysOn()` e `isLockdownEnabled()` del servizio in esecuzione, riletti quando la Home torna in primo piano e prima di ogni "Ferma" (attivarli con la VPN già attiva non riavvia il servizio, ADR-038). Con always-on il pulsante Ferma è disattivato (con la spiegazione), la notifica non ha l'azione Ferma e uno stop chiesto dall'app viene ignorato: il sistema **non** riavvierebbe la VPN (mostra "Disconnected from always-on VPN"). Con il blocco la Home avverte che fermando HopWatch il telefono resta senza rete. L'avvio dal sistema arriva con l'azione `android.net.VpnService` e passa dallo stesso percorso (`startForeground` con `systemExempted`); sul Pixel parte 1,9 s dopo il primo sblocco (P7). Dopo un force-stop il sistema non la riavvia, nemmeno con always-on: con il blocco il telefono resta senza rete finché l'utente non apre HopWatch.
 - **Rete locale (Android 17)**: serve `ACCESS_LOCAL_NETWORK` ("Dispositivi nelle vicinanze"), altrimenti con la VPN attiva nessuna app raggiunge la LAN (vedi scheda 01).
 
+## Da M1 (P8b)
+- **`QUERY_ALL_PACKAGES`**: serve a tradurre l'UID di un flusso in package, etichetta, `FLAG_SYSTEM` e versione (visibilità dei package, Android 11+); vale solo per il profilo corrente. App in sideload: le regole di Play su questo permesso non si applicano.
+- **Accesso all'utilizzo** (`PACKAGE_USAGE_STATS`): Impostazioni → App → Accesso speciale → Accesso all'utilizzo (lo apre anche il pulsante nelle Impostazioni di HopWatch). Serve solo per `appForeground` (ADR-045, ADR-077); senza, il campo resta vuoto. La concessione dalla UI di GrapheneOS va verificata sul Pixel in P12.
+
 ## Funzionalità specifiche (F13)
 
 1. **Checklist di configurazione** (Impostazioni → "Configura GrapheneOS"):

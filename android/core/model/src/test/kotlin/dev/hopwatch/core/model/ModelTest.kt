@@ -53,4 +53,16 @@ class ModelTest {
         assertFalse(Uids.isApp(1_001_000))
         assertFalse(Uids.isApp(Uids.UNKNOWN))
     }
+
+    @Test
+    fun systemUidsAndProfiles() {
+        assertTrue(Uids.isSystem(0))
+        assertTrue(Uids.isSystem(1_000))
+        assertTrue(Uids.isSystem(1_001_000))
+        assertFalse(Uids.isSystem(10_000))
+        assertFalse(Uids.isSystem(Uids.UNKNOWN))
+        assertEquals(0, Uids.userId(10_123))
+        assertEquals(10, Uids.userId(1_010_123))
+        assertEquals(-1, Uids.userId(Uids.UNKNOWN))
+    }
 }

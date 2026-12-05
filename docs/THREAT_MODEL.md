@@ -37,6 +37,7 @@ HopWatch è uno strumento di **visibilità**: ti fa vedere cosa fanno le app sul
 |---|---|
 | Il DB è una cronologia completa delle connessioni | Storage interno, `allowBackup=false`, retention, export esplicito, nessun ContentProvider esportato |
 | L'app vede tutto il traffico: un bug può romperlo o farlo trapelare | Forwarding semplice e testato, crash → stop pulito + notifica, revisione `privacy-reviewer` |
+| Permessi sulle altre app: `QUERY_ALL_PACKAGES` (package, etichetta e versione di tutte le app del profilo) e, se concesso, `PACKAGE_USAGE_STATS` (cronologia d'uso di tutte le app del profilo) | Package letti solo per gli UID visti nei flussi, nessuna enumerazione completa, salvati in `apps`/`app_versions` (storage interno, mai fuori dal telefono). Accesso all'utilizzo: accesso speciale concesso solo dall'utente, usato solo se attivato anche nelle Impostazioni di HopWatch (spento di default, ADR-045); al flush si leggono solo gli eventi RESUMED/PAUSED/STOPPED degli ultimi 30 minuti, la cronologia resta in memoria e su disco va solo `appForeground`. Un HopWatch compromesso con l'accesso concesso vedrebbe la cronologia d'uso di tutte le app del profilo |
 | Le sonde attive rivelano le destinazioni a terzi | Disattivate di default; vietate con l'upstream WireGuard salvo opt-in; rate limit |
 | Le tile mappa online rivelano dove guardi | Basemap offline di default; online solo con opt-in |
 | La CA del MITM, se compromessa, permette l'intercettazione | Funzione opzionale, chiave generata sul dispositivo e mai esportata, rimozione guidata, avviso |

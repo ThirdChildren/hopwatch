@@ -3,7 +3,7 @@ package dev.hopwatch.core.model
 
 /**
  * Where the name of a flow comes from (`flows.domainSrc`, docs/DATA_MODEL.md).
- * Priority, decided by the engine: SNI > HTTP > DNS > SNI_OUTER (ADR-066).
+ * Priority, decided by the engine: SNI > HTTP > SNI_OUTER > DNS (ADR-075).
  * The database keeps the wire value, so a source added by a later milestone
  * (`quic` in M2) survives as text and reads back as [OTHER].
  */
@@ -14,7 +14,10 @@ enum class DomainSource(
     HTTP("http"),
     DNS("dns"),
 
-    /** Outer `server_name` of a ClientHello with ECH: an uncertain name (ADR-066). */
+    /**
+     * Outer `server_name` of a ClientHello with ECH that is not a known ECH
+     * front: named like a plain SNI, it wins over DNS (ADR-075).
+     */
     SNI_OUTER("sni_outer"),
     NONE("none"),
 
@@ -108,4 +111,10 @@ object Uids {
 
     /** An app UID, as opposed to a system one or [UNKNOWN] (ADR-039 point 6). */
     fun isApp(uid: Int): Boolean = uid >= 0 && uid % PER_USER_RANGE >= FIRST_APPLICATION_UID
+
+    /** A system UID (below 10000 in its profile: `android.uid.system:1000`, `root`, ...). */
+    fun isSystem(uid: Int): Boolean = uid >= 0 && uid % PER_USER_RANGE < FIRST_APPLICATION_UID
+
+    /** The profile of [uid] (`UserHandle.getUserId`); -1 for [UNKNOWN]. */
+    fun userId(uid: Int): Int = if (uid < 0) -1 else uid / PER_USER_RANGE
 }

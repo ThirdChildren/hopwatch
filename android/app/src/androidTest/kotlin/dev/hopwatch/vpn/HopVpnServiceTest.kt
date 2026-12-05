@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.hopwatch.HopWatchApplication
 import dev.hopwatch.core.engine.EngineStats
@@ -99,7 +100,18 @@ class HopVpnServiceTest {
         assertEquals(sessionsBefore + 1, sessions.size)
         assertEquals("stop", sessions.last().endReason)
         assertEquals(0, runBlocking { graph.database.flowDao().countOpen() })
-        assertTrue(runBlocking { graph.database.flowDao().bySession(sessions.last().id) }.isNotEmpty())
+        val flows = runBlocking { graph.database.flowDao().bySession(sessions.last().id) }
+        assertTrue(flows.isNotEmpty())
+        // P8b: the HTTP flow of this process names its app and version (apps, app_versions).
+        val own = flows.filter { it.uid == Process.myUid() }
+        assertTrue("no flow attributed to this app", own.isNotEmpty())
+        val app = runBlocking { graph.database.appDao().get(Process.myUid()) }
+        assertNotNull("no apps row for this app", app)
+        assertEquals(context.packageName, app!!.packageName)
+        assertFalse(app.isSystem)
+        val versions = runBlocking { graph.database.appDao().versions(context.packageName) }
+        assertTrue("no app_versions row", versions.isNotEmpty())
+        assertTrue("no appVersionCode", own.all { f -> versions.any { it.versionCode == f.appVersionCode } })
         val pipeline = graph.engineClient.pipelineStats()
         assertEquals(0L, pipeline.consumerErrors)
         assertEquals(0L, pipeline.stalePayloads)

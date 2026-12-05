@@ -20,8 +20,17 @@ class EngineConfigTest {
     @Test
     fun forBuildKeepsTheOtherDefaults() {
         assertEquals(
-            """{"mtu":1400,"logLevel":"warn","batchIntervalMs":500}""",
+            """{"mtu":1400,"logLevel":"warn","batchIntervalMs":500,"echFronts":[]}""",
             EngineConfig.forBuild(debuggable = false, mtu = 1400).toJson(),
+        )
+    }
+
+    @Test
+    fun echFrontsAreWrittenInOrder() {
+        // ADR-075: the most recent public names first, read from Room at every start.
+        assertEquals(
+            """{"mtu":1500,"logLevel":"info","batchIntervalMs":500,"echFronts":["b.example","a.example"]}""",
+            EngineConfig.forBuild(debuggable = true, echFronts = listOf("b.example", "a.example")).toJson(),
         )
     }
 
