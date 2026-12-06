@@ -100,12 +100,14 @@ func TestParseConfigDoTInvalid(t *testing.T) {
 }
 
 // TestDoTAddrsNotTheFakeDNS: the addresses of the DoT resolver follow the
-// rules of dnsServers (ADR-071 point 7): never fakeDns, its /30 or a
-// loopback address, in Start and in UpdateConfig; loopback is refused
-// even without fakeDns. No path can send a query back into the TUN.
+// rules of dnsServers (ADR-071 point 7): never fakeDns, its /30, the IPv6
+// /126 of the TUN (L9) or a loopback address, in Start and in
+// UpdateConfig; loopback is refused even without fakeDns. No path can send
+// a query back into the TUN.
 func TestDoTAddrsNotTheFakeDNS(t *testing.T) {
 	for _, bad := range []string{
 		"10.111.222.2", "10.111.222.0", "10.111.222.1", "10.111.222.3", "::ffff:10.111.222.1", "::ffff:10.111.222.2",
+		"fd00:6877::", "fd00:6877::1", "fd00:6877::3", "fd00:6877::2%wlan0",
 		"127.0.0.1", "127.0.0.53", "::1", "::ffff:127.0.0.1",
 	} {
 		server := `{"name": "dns.quad9.net", "addrs": ["9.9.9.9", "` + bad + `"]}`
@@ -130,7 +132,7 @@ func TestDoTAddrsNotTheFakeDNS(t *testing.T) {
 			t.Errorf("loopback %s without fakeDns: %v", bad, err)
 		}
 	}
-	for _, ok := range []string{"10.111.222.4", "192.168.1.1", "fe80::1%wlan0", "2620:fe::fe"} {
+	for _, ok := range []string{"10.111.222.4", "192.168.1.1", "fe80::1%wlan0", "2620:fe::fe", "fd00:6877::4"} {
 		if _, err := ParseConfig(`{"fakeDns": "10.111.222.2", "dotServer": {"name": "dns.test", "addrs": ["` + ok + `"]}}`); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}

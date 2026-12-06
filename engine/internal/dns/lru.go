@@ -61,11 +61,21 @@ const (
 // one with its own expiry (the latest answer wins). The entry becomes the
 // most recently used.
 func (l *expiringLRU[K, V]) put(key K, val V, life time.Duration) {
+	l.putUnless(key, val, life, nil)
+}
+
+// putUnless is put, except that an unexpired entry for which keep (if not
+// nil) returns true is left as it is: same value, same expiry, same place
+// in the LRU list.
+func (l *expiringLRU[K, V]) putUnless(key K, val V, life time.Duration, keep func(old V) bool) {
 	now := l.now().Sub(l.epoch)
 	expires := now + life
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if e, ok := l.m[key]; ok {
+		if keep != nil && now < e.expires && keep(e.val) {
+			return
+		}
 		if e.val != val || expires > e.expires {
 			e.val, e.expires = val, expires
 		}

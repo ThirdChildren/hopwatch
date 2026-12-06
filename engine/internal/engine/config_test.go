@@ -169,12 +169,15 @@ func TestParseConfigDNSServers(t *testing.T) {
 }
 
 // TestDNSServersNotTheRelay: with fakeDns set, dnsServers may not point at
-// the fake DNS, its TUN /30 or a loopback address (the relay would loop or
-// reach a resolver outside the VPN); errors do not echo the value. Without
-// fakeDns they are not used and only the general rules apply.
+// the fake DNS, its TUN /30, the IPv6 /126 of the TUN (fd00:6877::/126,
+// privacy review of P7b, L9; with or without a zone) or a loopback address
+// (the relay would loop or reach a resolver outside the VPN); errors do
+// not echo the value. Without fakeDns they are not used and only the
+// general rules apply.
 func TestDNSServersNotTheRelay(t *testing.T) {
 	for _, bad := range []string{
 		"10.111.222.2", "10.111.222.0", "10.111.222.1", "10.111.222.3", "::ffff:10.111.222.1",
+		"fd00:6877::", "fd00:6877::1", "fd00:6877::2", "fd00:6877::3", "fd00:6877::1%wlan0", "FD00:6877:0:0::3",
 		"127.0.0.1", "127.0.0.53", "::1", "::ffff:127.0.0.1",
 	} {
 		in := `{"fakeDns": "10.111.222.2", "dnsServers": ["192.0.2.1", "` + bad + `"]}`
@@ -195,7 +198,8 @@ func TestDNSServersNotTheRelay(t *testing.T) {
 			t.Errorf("%s: UpdateConfig = %v", bad, uerr)
 		}
 	}
-	for _, ok := range []string{"10.111.222.4", "10.111.221.255", "192.168.1.1", "fe80::1%wlan0"} {
+	for _, ok := range []string{"10.111.222.4", "10.111.221.255", "192.168.1.1", "fe80::1%wlan0",
+		"fd00:6877::4", "fd00:6876:ffff:ffff:ffff:ffff:ffff:ffff", "fd00::53"} {
 		if _, err := ParseConfig(`{"fakeDns": "10.111.222.2", "dnsServers": ["` + ok + `"]}`); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}

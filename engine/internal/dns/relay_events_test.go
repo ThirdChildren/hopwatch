@@ -358,3 +358,30 @@ func TestRelayLearnsBeforeTheOwner(t *testing.T) {
 		t.Errorf("event uid %d ts %d, want 10123 %d", evs[0].UID, evs[0].Ts, written.UnixMilli())
 	}
 }
+
+// TestRelayAnswerNotRenamedByPassive (finding 57): the name that the relay
+// of the fake DNS learnt for an address is not replaced by the answer of
+// another app's own DNS server, observed on its UDP/53 flow, while the
+// entry is valid; the passive answer still gives its event.
+func TestRelayAnswerNotRenamedByPassive(t *testing.T) {
+	f := fwdFunc(func(ctx context.Context, q []byte, _ Transport) (Answer, error) {
+		return Answer{Msg: answer(q), Upstream: UpstreamNetwork}, nil
+	})
+	r, o, rec := eventsRelay(t, f, &uidRecorder{uid: 10123}, nil)
+	app, relay := udpPair(t)
+	peerSession(t, r, relay)
+	exchangeUDP(t, app, relay, dnsfake.Query(7, "www.example.org.", dnsmessage.TypeA))
+	waitEvents(t, rec, 1)
+
+	shared := netip.MustParseAddr("203.0.113.7")
+	q := dnsfake.Query(9, "decoy.example.", dnsmessage.TypeA)
+	p := o.Passive(42, 10999)
+	p.Query(q)
+	p.Response(dnsfake.Reply(q, []dnsmessage.Resource{dnsfake.A("decoy.example.", 7200, shared)}, nil))
+	if evs := waitEvents(t, rec, 2); evs[1].Via != ViaPassive || evs[1].QName != "decoy.example" {
+		t.Errorf("passive event %+v", evs[1])
+	}
+	if got := o.Lookup(shared); got != "www.example.org" {
+		t.Errorf("Lookup = %q after a passive answer of another app, want www.example.org", got)
+	}
+}

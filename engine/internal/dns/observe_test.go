@@ -188,7 +188,7 @@ func TestObserverResponse(t *testing.T) {
 	// A question that is not a host name (an IP literal): an event,
 	// nothing cached.
 	odd := dnsfake.Reply(dnsfake.Query(9, "198.51.100.7.", dnsmessage.TypeA), []dnsmessage.Resource{dnsfake.A("198.51.100.7.", 60, ip2)}, nil)
-	o.response(odd, nil, answerInfo{}, false)
+	o.response(odd, nil, answerInfo{via: ViaFake}, false)
 	if o.Lookup(ip2) != "www.example.org" {
 		t.Error("an invalid name replaced a cache entry")
 	}
@@ -198,13 +198,13 @@ func TestObserverResponse(t *testing.T) {
 	bare := dnsfake.Reply(q, []dnsmessage.Resource{dnsfake.A("x.example.", 60, ip1)}, nil)
 	noQ := slices.Clone(bare[:12])
 	noQ[5] = 0 // QDCOUNT 0
-	if !o.response(noQ, q, answerInfo{}, false) || len(rec.events()) != 4 {
+	if !o.response(noQ, q, answerInfo{via: ViaFake}, false) || len(rec.events()) != 4 {
 		t.Error("question of the query not used")
 	}
-	if o.response(noQ, nil, answerInfo{}, false) || o.Malformed() != 1 {
+	if o.response(noQ, nil, answerInfo{via: ViaFake}, false) || o.Malformed() != 1 {
 		t.Errorf("malformed %d", o.Malformed())
 	}
-	if o.response([]byte{1, 2, 3}, q, answerInfo{}, true) || o.Malformed() != 1 {
+	if o.response([]byte{1, 2, 3}, q, answerInfo{via: ViaFake}, true) || o.Malformed() != 1 {
 		t.Errorf("counted twice: %d", o.Malformed())
 	}
 	if len(rec.events()) != 4 {

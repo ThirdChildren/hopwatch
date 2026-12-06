@@ -331,7 +331,7 @@ func (r *Relay) handle(life context.Context, gen GenFunc, q []byte, t Transport,
 	if t == UDP && isTruncated(ans.Msg) {
 		return
 	}
-	s, ok := r.obs.learn(ans.Msg, q, qc.malformed)
+	s, ok := r.obs.learn(ans.Msg, q, false, qc.malformed)
 	if !ok {
 		return
 	}

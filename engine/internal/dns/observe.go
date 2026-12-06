@@ -175,9 +175,11 @@ func (o *Observer) stamp() time.Time {
 
 // response examines a response and emits its dns event at once (learn,
 // then emitResponse). It returns false for a response without a question
-// that parses (no event).
+// that parses (no event). Only a response of the fake DNS (info.via
+// ViaFake) is trusted over the passive answers in the cache: any other
+// via, unset included, is learnt as passive (finding 57).
 func (o *Observer) response(resp, query []byte, info answerInfo, counted bool) bool {
-	s, ok := o.learn(resp, query, counted)
+	s, ok := o.learn(resp, query, info.via != ViaFake, counted)
 	if ok {
 		o.emitResponse(s, info)
 	}
@@ -187,11 +189,13 @@ func (o *Observer) response(resp, query []byte, info answerInfo, counted bool) b
 // learn examines a response: its addresses go to the cache (only for
 // NOERROR and a question that is a valid host name, ADR-067 rules), its
 // ECH public names to the set of the run. query, if not nil, supplies the
-// question when the response has none. counted tells that the exchange is
-// already in Stats.dnsMalformed. It returns false for a response without
-// a question that parses (it gets no event). A panic only ends the
-// analysis.
-func (o *Observer) learn(resp, query []byte, counted bool) (s *summary, ok bool) {
+// question when the response has none. passive tells that the response
+// was observed on the flow of an app towards its own DNS server: its
+// addresses never rename the unexpired entries of the fake DNS
+// (Cache.AddPassive, finding 57). counted tells that the exchange is already in
+// Stats.dnsMalformed. It returns false for a response without a question
+// that parses (it gets no event). A panic only ends the analysis.
+func (o *Observer) learn(resp, query []byte, passive, counted bool) (s *summary, ok bool) {
 	if o == nil {
 		return nil, false
 	}
@@ -210,7 +214,7 @@ func (o *Observer) learn(resp, query []byte, counted bool) (s *summary, ok bool)
 	if s.rcode == 0 && o.cache != nil {
 		if name, ok := sniff.HostName([]byte(s.qname)); ok {
 			for _, a := range s.addrs {
-				o.cache.Add(a.a, name, a.ttl)
+				o.cache.add(a.a, cacheName{name: name, passive: passive}, a.ttl)
 			}
 		}
 	}

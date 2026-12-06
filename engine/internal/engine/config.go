@@ -305,7 +305,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("dnsServers[%d]: %w", i, err)
 		}
 		if tun.IsValid() && !relayableDNSServer(a, tun) {
-			return fmt.Errorf("dnsServers[%d]: %w: with fakeDns, entries must not be loopback nor in the TUN subnet of fakeDns", i, ErrInvalidConfig)
+			return fmt.Errorf("dnsServers[%d]: %w: with fakeDns, entries must not be loopback nor in the TUN subnets", i, ErrInvalidConfig)
 		}
 	}
 	return c.validateDoT(tun)
@@ -344,7 +344,7 @@ func (c Config) validateDoT(tun netip.Prefix) error {
 			return fmt.Errorf("dotServer.addrs[%d]: %w", i, err)
 		}
 		if a.Unmap().IsLoopback() || tun.IsValid() && !relayableDNSServer(a, tun) {
-			return fmt.Errorf("dotServer.addrs[%d]: %w: entries must not be loopback nor in the TUN subnet of fakeDns", i, ErrInvalidConfig)
+			return fmt.Errorf("dotServer.addrs[%d]: %w: entries must not be loopback nor in the TUN subnets", i, ErrInvalidConfig)
 		}
 	}
 	return nil
@@ -377,14 +377,20 @@ func validDoTName(s string) bool {
 // /30 of HopVpnService: the app address and the fake DNS).
 const fakeDNSPrefixLen = 30
 
+// tunIPv6 is the IPv6 subnet of the TUN (the fixed ULA /126 of the app
+// address in TunConfig.kt, fd00:6877::1/126). It holds no DNS server: an
+// address in it would reach the TUN or nothing (privacy review of P7b,
+// L9; Kotlin filters the same subnet, ADR-088 point 5).
+var tunIPv6 = netip.MustParsePrefix("fd00:6877::/126")
+
 // relayableDNSServer reports whether the relay of the fake DNS may send
 // queries to a: never to itself (fakeDns or any address of its TUN
-// subnet, which would loop through the TUN or reach nothing) nor to a
-// loopback or unspecified address (a resolver of the phone outside the
-// VPN, or the relay itself).
+// subnet, the IPv4 /30 tun or the IPv6 /126 tunIPv6, which would loop
+// through the TUN or reach nothing) nor to a loopback or unspecified
+// address (a resolver of the phone outside the VPN, or the relay itself).
 func relayableDNSServer(a netip.Addr, tun netip.Prefix) bool {
-	a = a.Unmap()
-	return !a.IsLoopback() && !a.WithZone("").IsUnspecified() && !tun.Contains(a.WithZone(""))
+	a = a.Unmap().WithZone("")
+	return !a.IsLoopback() && !a.IsUnspecified() && !tun.Contains(a) && !tunIPv6.Contains(a)
 }
 
 // ParseFakeDNS parses the fakeDns value: a unicast IPv4 literal. Error
