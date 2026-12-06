@@ -91,13 +91,15 @@ Nessun contatore di pacchetti (il forwarder lavora sugli stream, ADR-040). Per l
 | answers | TEXT | JSON, al massimo 16 elementi |
 | ttl | INT | |
 | uid | INT? | UID attribuito |
-| uidSrc | TEXT | `owner` (da `OwnerUID`, solo UID di app), `correlated` (primo flusso verso un IP della risposta entro 30 s, ADR-039), `none` |
+| uidSrc | TEXT | `owner` (da `OwnerUID`, solo UID di app; con `via = passive` l'UID del flusso, affidabile anche se di sistema, ADR-086), `correlated` (primo flusso verso un IP della risposta entro 30 s, ADR-039), `none` |
 | via | TEXT | `fake` (DNS fittizio) o `passive` (risposta osservata su un flusso UDP/53) |
-| upstream | TEXT? | con `via = fake`: `dot`, `network`, `fallback` (ADR-051); `null` per `passive` o per una risposta del motore |
+| upstream | TEXT? | con `via = fake`: `dot`, `network`, `fallback` (ADR-051); per una risposta del motore il percorso dell'errore, `dot` o `network` (`null` per `overload`, ADR-086); `null` per `passive` |
 | origin | TEXT | `resolver` (risposta di un resolver, anche un `NXDOMAIN` del filtro di Quad9), `engine` (costruita dal motore per un errore), `block` (blocco di HopWatch, M5; mai in M1) — ADR-051 |
 | latencyMs | INT? | |
+| flowId | INT? | `flows.id` (`sessionId shl 32 or id del motore`) del flusso UDP/53 di una risposta `via = passive`; `null` per `fake` (ADR-086) |
+| err | TEXT? | esito (ADR-086): `nxdomain` (NXDOMAIN del resolver, anche un blocco del filtro di Quad9), `no_servers` (nessun resolver disponibile), `overload` (motore sovraccarico), `dot_<classe>` (errore o timeout del DoT: `timeout`, `tls_verify`, `tls_handshake`, `refused`, `unreachable`, `permission`, `protect`, `other`), `network_<classe>` (stesse classi, DNS della rete in chiaro), `block` (riservato ai blocchi di HopWatch, M5; mai in M1); classe sconosciuta di un motore più recente salvata così com'è (`[a-z0-9_]`, ≤ 32 caratteri, altrimenti `other`); `null` per una risposta del resolver con `rcode` ≠ 3 (il valore è in `rcode`) |
 
-Indici: `(ts)`, `(qname)`.
+Indici: `(ts)`, `(qname)` (nessun indice su `flowId`, ADR-086).
 
 ### `ech_public_names` (ADR-075)
 `public_name` ECH imparati dai record DNS `HTTPS`/`SVCB` (campo `ech` degli eventi `dns`), ripassati al motore a ogni `Start` (chiave `echFronts`) perché i fronti restino riconosciuti dopo un riavvio. La tabella curata dei fronti sta nel motore, non qui.
