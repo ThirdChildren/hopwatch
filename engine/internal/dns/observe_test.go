@@ -50,8 +50,8 @@ var (
 
 // TestParseMessage: the question, the addresses and CNAME targets of the
 // answer section in order (at most 16), the smallest TTL, the ECH public
-// names of the HTTPS and SVCB records except the name asked and the owner
-// of the record (finding 44).
+// names of the HTTPS and SVCB records except the name asked (finding 44,
+// ADR-081: the owner of the record is kept, see TestParseMessageCNAMEChain).
 func TestParseMessage(t *testing.T) {
 	q := dnsfake.Query(1, "WWW.Example.ORG.", dnsmessage.TypeA)
 	resp := dnsfake.Reply(q, []dnsmessage.Resource{
@@ -76,7 +76,7 @@ func TestParseMessage(t *testing.T) {
 	if want := []addrTTL{{ip1, 20}, {ip6, 40}}; !slices.Equal(s.addrs, want) {
 		t.Errorf("addrs %v", s.addrs)
 	}
-	if want := []nameTTL{{"cover.example", 120}, {"svcb.example", 60}}; !slices.Equal(s.ech, want) {
+	if want := []nameTTL{{"cover.example", 120}, {"edge.cdn.example", 120}, {"svcb.example", 60}}; !slices.Equal(s.ech, want) {
 		t.Errorf("ech %v, want %v", s.ech, want)
 	}
 
@@ -102,6 +102,35 @@ func TestParseMessage(t *testing.T) {
 	}
 	if parseMessage(q[:11], &s) {
 		t.Error("short header parsed")
+	}
+}
+
+// TestParseMessageCNAMEChain: www.example.com is a CNAME of example.com,
+// whose HTTPS record has the public name example.com. The public name is
+// the owner of the record but not the name asked: it is a front for
+// www.example.com and is learnt (ADR-081). The name asked is never learnt.
+func TestParseMessageCNAMEChain(t *testing.T) {
+	q := dnsfake.Query(1, "www.example.com.", dnsmessage.TypeHTTPS)
+	resp := dnsfake.Reply(q, []dnsmessage.Resource{
+		dnsfake.CNAME("www.example.com.", 300, "example.com."),
+		dnsfake.HTTPS("example.com.", 120, dnsfake.ECHConfigList(cfg("example.com"), cfg("www.example.com"))),
+	}, nil)
+	var s summary
+	if !parseMessage(resp, &s) {
+		t.Fatal("not parsed")
+	}
+	if want := []nameTTL{{"example.com", 120}}; !slices.Equal(s.ech, want) {
+		t.Errorf("ech %v, want %v", s.ech, want)
+	}
+	o, rec := newTestObserver(newFakeClock())
+	p := o.Passive(7, 10123)
+	p.Query(q)
+	p.Response(resp)
+	if o.Front("example.com") != FrontLearned || o.Front("www.example.com") != FrontNone {
+		t.Errorf("fronts: example.com %v, www.example.com %v", o.Front("example.com"), o.Front("www.example.com"))
+	}
+	if evs := rec.events(); len(evs) != 1 || !slices.Equal(evs[0].ECH, []string{"example.com"}) {
+		t.Errorf("events %+v", evs)
 	}
 }
 
@@ -196,7 +225,7 @@ func TestObserverEngineFailure(t *testing.T) {
 	clk := newFakeClock()
 	o, rec := newTestObserver(clk)
 	q := dnsfake.Query(3, "www.example.org.", dnsmessage.TypeHTTPS)
-	o.engineFailure(q, ErrClassOverload, answerInfo{via: ViaFake, upstream: UpstreamDoT, uid: -1, ms: -time.Millisecond, hasMs: true})
+	o.engineFailure(q, ErrClassOverload, answerInfo{via: ViaFake, uid: -1, ms: -time.Millisecond, hasMs: true})
 	o.engineFailure(q[:12], ErrClassNoServers, answerInfo{via: ViaFake})
 	evs := rec.events()
 	want := Event{Ts: clk.now().UnixMilli(), QName: "www.example.org", QType: "HTTPS", RCode: 2, UID: -1,

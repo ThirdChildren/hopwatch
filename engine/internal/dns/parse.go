@@ -51,9 +51,11 @@ type nameTTL struct {
 // parse ends the analysis (what was read so far is kept). The HTTPS and
 // SVCB records are read in the answer and additional sections (ADR-072),
 // the addresses and CNAME targets in the answer section only. An ECH
-// public name equal to the name asked or to the owner of its record is
-// not kept: that name fronts for itself, it hides no other destination
-// (finding 44 of docs/plans/M1.md §13).
+// public name equal to the name asked is not kept: that name fronts for
+// itself, it hides no other destination (finding 44 of docs/plans/M1.md
+// §13, ADR-081). A public name equal only to the owner of its record is
+// kept: in a CNAME chain (www.example.com -> example.com) the owner is
+// not the destination, and example.com does front for www.example.com.
 func parseMessage(msg []byte, s *summary) bool {
 	var p dnsmessage.Parser
 	h, err := p.Start(msg)
@@ -78,9 +80,8 @@ func parseMessage(msg []byte, s *summary) bool {
 		if !ok {
 			return
 		}
-		owner := displayName(h.Name)
 		ParseECHConfigList(v, func(name string) {
-			if len(s.ech) < maxNamesPerMessage && name != owner && name != s.qname {
+			if len(s.ech) < maxNamesPerMessage && name != s.qname {
 				s.ech = append(s.ech, nameTTL{name, h.TTL})
 			}
 		})

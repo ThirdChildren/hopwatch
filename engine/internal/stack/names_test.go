@@ -262,3 +262,37 @@ func TestFrontsSurviveTheRunSet(t *testing.T) {
 		}
 	}
 }
+
+// TestNameFlowCNAMEChain: www.example.com is a CNAME of example.com, whose
+// HTTPS record has the public name example.com (ADR-081). After the
+// answers to A and HTTPS, a flow to the address with ECH and the outer
+// name example.com keeps www.example.com as domain (from the DNS) and
+// reports example.com as echFront: the owner of the record is a front for
+// the name asked, not the destination.
+func TestNameFlowCNAMEChain(t *testing.T) {
+	tr := flow.NewTracker(&flowRecorder{}, flow.Options{UpdateInterval: time.Hour})
+	t.Cleanup(func() { tr.Close(flow.ReasonStop) })
+	obs := dns.NewObserver(dns.ObserverConfig{Cache: dns.NewCache(0, nil), ECHNames: dns.NewECHNames(0, nil), Fronts: dns.NewFronts(nil)})
+	addr := netip.MustParseAddr("203.0.113.12")
+	p := obs.Passive(1, 10123)
+	for _, tc := range []struct {
+		typ dnsmessage.Type
+		rr  dnsmessage.Resource
+	}{
+		{dnsmessage.TypeA, dnsfake.A("example.com.", 60, addr)},
+		{dnsmessage.TypeHTTPS, dnsfake.HTTPS("example.com.", 60, dnsfake.ECHConfigList(dnsfake.ECHConfig(dnsfake.ECHVersion, make([]byte, 32), "example.com")))},
+	} {
+		q := dnsfake.Query(1, "www.example.com.", tc.typ)
+		p.Query(q)
+		p.Response(dnsfake.Reply(q, []dnsmessage.Resource{dnsfake.CNAME("www.example.com.", 300, "example.com."), tc.rr}, nil))
+	}
+	if obs.Lookup(addr) != "www.example.com" || obs.Front("example.com") != dns.FrontLearned {
+		t.Fatalf("cache %q, front %v", obs.Lookup(addr), obs.Front("example.com"))
+	}
+	r := tr.Open(flow.Open{Proto: flow.ProtoTCP, Dst: netip.AddrPortFrom(addr, 443)})
+	nameFlow(r, sniff.Result{Proto: sniff.TLS, Host: "example.com", ECH: true}, obs)
+	if m := r.Meta(); m.Domain != "www.example.com" || m.DomainSrc != flow.DomainDNS || m.ECHFront != "example.com" ||
+		m.SNIOuter != "example.com" || m.DNSName != "www.example.com" {
+		t.Errorf("meta %+v", m)
+	}
+}
