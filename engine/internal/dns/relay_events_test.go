@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"strconv"
@@ -146,13 +147,19 @@ func TestRelayEventUIDTimeout(t *testing.T) {
 }
 
 // TestRelayEngineFailureEvents: a SERVFAIL of the engine is an event with
-// origin engine and the class of the failure, never the upstream; an
-// NXDOMAIN of the resolver is an event with origin resolver.
+// origin engine, the class of the failure and the path it comes from
+// (ADR-086: dot for a DoT failure, also after a failed fallback, and for
+// no DoT resolver; network for the clear text servers); an NXDOMAIN of
+// the resolver is an event with origin resolver.
 func TestRelayEngineFailureEvents(t *testing.T) {
+	dotErr := &DoTError{Class: ErrClassTLSVerify, Err: errors.New("x509")}
 	errs := map[string]error{
 		"a.example": ErrNoServers,
-		"b.example": &DoTError{Class: ErrClassTLSVerify, Err: errors.New("x509")},
+		"b.example": dotErr,
 		"c.example": &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED},
+		"d.example": fmt.Errorf("dns fallback after %w: %w", &DoTError{Class: ErrClassTimeout, Err: errors.New("t")}, &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}),
+		"e.example": fmt.Errorf("dot forward: %w", errDoTOff),
+		"f.example": errSuperseded,
 	}
 	f := fwdFunc(func(ctx context.Context, q []byte, _ Transport) (Answer, error) {
 		name, _, _ := queryQuestion(q)
@@ -164,24 +171,29 @@ func TestRelayEngineFailureEvents(t *testing.T) {
 	r, o, rec := eventsRelay(t, f, &uidRecorder{uid: 7}, nil)
 	app, relay := udpPair(t)
 	peerSession(t, r, relay)
-	for i, name := range []string{"a.example.", "b.example.", "c.example.", "nx.example."} {
+	names := []string{"a.example.", "b.example.", "c.example.", "d.example.", "e.example.", "f.example.", "nx.example."}
+	nx := len(names) - 1
+	for i, name := range names {
 		q := dnsfake.Query(uint16(i), name, dnsmessage.TypeA)
 		got := exchangeUDP(t, app, relay, q)
-		if i < 3 && !bytes.Equal(got, servFail(q)) {
+		if i < nx && !bytes.Equal(got, servFail(q)) {
 			t.Errorf("%s: no SERVFAIL", name)
 		}
 		waitEvents(t, rec, i+1)
 	}
 	evs := rec.events()
-	for i, class := range []string{ErrClassNoServers, ErrClassTLSVerify, ErrClassRefused} {
-		if e := evs[i]; e.Origin != OriginEngine || e.Err != class || e.RCode != 2 || e.Upstream != "" || e.UID != 7 || !e.HasMs {
-			t.Errorf("event %d %+v, want err %s", i, e, class)
+	for i, w := range []struct{ class, path string }{
+		{ErrClassNoServers, UpstreamNetwork}, {ErrClassTLSVerify, UpstreamDoT}, {ErrClassRefused, UpstreamNetwork},
+		{ErrClassTimeout, UpstreamDoT}, {ErrClassNoServers, UpstreamDoT}, {ErrClassOther, UpstreamDoT},
+	} {
+		if e := evs[i]; e.Origin != OriginEngine || e.Err != w.class || e.RCode != 2 || e.Upstream != w.path || e.UID != 7 || !e.HasMs {
+			t.Errorf("event %d %+v, want err %s via %s", i, e, w.class, w.path)
 		}
 	}
-	if e := evs[3]; e.Origin != OriginResolver || e.RCode != 3 || e.Err != "" || e.Upstream != UpstreamDoT {
+	if e := evs[nx]; e.Origin != OriginResolver || e.RCode != 3 || e.Err != "" || e.Upstream != UpstreamDoT {
 		t.Errorf("NXDOMAIN event %+v", e)
 	}
-	if r.Failures() != 3 || r.Overload() != 0 || o.Malformed() != 0 {
+	if r.Failures() != int64(nx) || r.Overload() != 0 || o.Malformed() != 0 {
 		t.Errorf("failures %d, overload %d, malformed %d", r.Failures(), r.Overload(), o.Malformed())
 	}
 }

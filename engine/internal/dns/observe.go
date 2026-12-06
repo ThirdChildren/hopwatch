@@ -243,8 +243,9 @@ func (o *Observer) emitResponse(s *summary, info answerInfo) {
 }
 
 // engineFailure emits the event of a SERVFAIL built by the engine for
-// query, with the class of the failure. A query without a question that
-// parses gets no event (it is in Stats.dnsMalformed).
+// query, with the class of the failure and, in info.upstream, the path it
+// comes from (none for overload). A query without a question that parses
+// gets no event (it is in Stats.dnsMalformed).
 func (o *Observer) engineFailure(query []byte, class string, info answerInfo) {
 	if o == nil || o.emit == nil {
 		return
@@ -258,7 +259,6 @@ func (o *Observer) engineFailure(query []byte, class string, info answerInfo) {
 		QName: name, QType: typeName(typ), RCode: 2,
 		Origin: OriginEngine, Err: class,
 	}
-	info.upstream = "" // only with origin resolver
 	o.fill(ev, info)
 	o.emit(ev)
 }

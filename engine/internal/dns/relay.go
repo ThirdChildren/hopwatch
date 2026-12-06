@@ -318,7 +318,9 @@ func (r *Relay) handle(life context.Context, gen GenFunc, q []byte, t Transport,
 		info.ms, info.at = time.Since(qc.start), r.obs.stamp()
 		qc.release()
 		info.uid = qc.sess.waitUID(life)
-		r.obs.engineFailure(q, failureClass(err), info)
+		class, path := failureClass(err)
+		info.upstream = path
+		r.obs.engineFailure(q, class, info)
 		return
 	}
 	if err := write(ans.Msg); err != nil {
@@ -362,16 +364,23 @@ func (r *Relay) exchange(life context.Context, gen GenFunc, q []byte, t Transpor
 }
 
 // failureClass is the class of a failed exchange in the dns event of the
-// SERVFAIL (Event.Err): no_servers, the class of a DoT failure, or the
-// class of the last error of the clear text servers. Never an address or
-// a name.
-func failureClass(err error) string {
+// SERVFAIL (Event.Err) and the path that class comes from (Event.Upstream,
+// ADR-086): no_servers (no clear text server: network; no DoT resolver
+// set: dot), the class of a DoT failure (dot, also when the fallback in
+// clear text failed after it), or the class of the last error of the
+// clear text servers (network). Never an address or a name.
+func failureClass(err error) (class, path string) {
 	if errors.Is(err, ErrNoServers) {
-		return ErrClassNoServers
+		return ErrClassNoServers, UpstreamNetwork
 	}
 	var de *DoTError
-	if errors.As(err, &de) {
-		return de.Class
+	switch {
+	case errors.As(err, &de):
+		return de.Class, UpstreamDoT
+	case errors.Is(err, errDoTOff):
+		return ErrClassNoServers, UpstreamDoT
+	case errors.Is(err, errSuperseded):
+		return ErrClassOther, UpstreamDoT
 	}
-	return dialClass(context.Background(), err)
+	return dialClass(context.Background(), err), UpstreamNetwork
 }

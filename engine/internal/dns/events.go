@@ -65,8 +65,10 @@ type Event struct {
 	UID int32
 	// Via is ViaFake or ViaPassive.
 	Via string
-	// Upstream is set with ViaFake and OriginResolver: UpstreamDoT,
-	// UpstreamNetwork or UpstreamFallback.
+	// Upstream is set with ViaFake: with OriginResolver UpstreamDoT,
+	// UpstreamNetwork or UpstreamFallback; with OriginEngine the path the
+	// error comes from, UpstreamDoT or UpstreamNetwork (none for overload,
+	// ADR-086).
 	Upstream string
 	// Origin is OriginResolver or OriginEngine.
 	Origin string
