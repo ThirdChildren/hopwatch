@@ -110,9 +110,22 @@ data class DnsQueryEntity(
     /** `owner`, `correlated`, `none`. */
     val uidSrc: String,
     val via: String,
+    /** With `via = fake`: `dot`, `network`, `fallback`; for an answer of the engine the path of the error (ADR-086). */
     val upstream: String? = null,
     val origin: String,
     val latencyMs: Long? = null,
+    /**
+     * `flows.id` (`sessionId shl 32 or engineId`) of the app's UDP/53 flow of
+     * a `via = passive` answer; null for the fake DNS (ADR-086). No index:
+     * read only by the flow detail.
+     */
+    val flowId: Long? = null,
+    /**
+     * Outcome of the query (ADR-086, [dev.hopwatch.core.data.ingest.DnsOutcome]):
+     * `nxdomain`, `no_servers`, `overload`, `dot_<class>`, `network_<class>`,
+     * `block` (reserved for M5); null for a resolver answer with rcode != 3.
+     */
+    val err: String? = null,
 )
 
 /**

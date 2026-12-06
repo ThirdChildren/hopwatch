@@ -28,7 +28,7 @@ Target: **Pixel con GrapheneOS**, senza Google Play in sandbox (per ora), senza 
 1. **Checklist di configurazione** (Impostazioni → "Configura GrapheneOS"):
    - VPN sempre attiva per HopWatch nel profilo corrente? (rilevamento: `VpnService.isAlwaysOn()` API 29+)
    - Blocco delle connessioni senza VPN? (`VpnService.isLockdownEnabled()` API 29+)
-   - Private DNS: rilevare la modalità e spiegarne l'effetto sulla visibilità del DNS.
+   - Private DNS (P7b): la Home mostra la modalità letta da `LinkProperties` della VPN e della rete sottostante. "Automatico"/"Disattivato" → HopWatch vede i nomi e in P7b li inoltra in chiaro ai DNS della rete, anche quando Android senza HopWatch li cifrerebbe. "Nome host" → Android cifra le query prima di HopWatch, che vede solo il resolver; passare a "Automatico" o "Disattivato" fa vedere i nomi, ma in questa versione escono in chiaro verso i DNS della rete, visibili all'operatore (l'inoltro cifrato arriva con P7c). Nome host solo sulla rete sottostante → avviso `StrictNotApplied` (da verificare sul Pixel). Modalità non ancora letta → testo prudente; dopo 3 s senza notizie ripiega su "Automatico/Disattivato", salvo che la rete sottostante sia in "nome host" (allora resta prudente). Per la registrazione di riferimento usare "Automatico" o "Disattivato".
    - Accesso all'utilizzo (UsageStats) concesso?
    - Shizuku disponibile? (opzionale)
 2. **Suggerimenti sul permesso Rete**:

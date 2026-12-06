@@ -227,11 +227,13 @@ public data class FlowClose(
 
 /**
  * `dns`: one per answer, from the fake DNS (`via: fake`) or observed on an
- * app's UDP/53 flow (`via: passive`, with [flowId]). [uid] is only reliable
- * for app UIDs (>= 10000, ADR-039 point 6). [ech]: the ECH `public_name`s
- * found in the `HTTPS`/`SVCB` records of the answer (at most 16, from P5b);
- * Kotlin saves them in `ech_public_names` and passes them back with
- * `echFronts` at every start (ADR-075).
+ * app's UDP/53 flow (`via: passive`, with [flowId]). With `via: fake` [uid]
+ * is only reliable for app UIDs (>= 10000, ADR-039 point 6); with `via:
+ * passive` it is the UID of the flow, reliable also for system UIDs
+ * (ADR-086). [ech]: the ECH `public_name`s found in the `HTTPS`/`SVCB`
+ * records of the answer (at most 16, from P5b); Kotlin saves them in
+ * `ech_public_names` and passes them back with `echFronts` at every start
+ * (ADR-075).
  */
 @Serializable
 public data class DnsEvent(
@@ -243,13 +245,24 @@ public data class DnsEvent(
     public val ttl: Long? = null,
     public val uid: Int = UNKNOWN_UID,
     public val via: String,
-    /** `dot`, `network` or `fallback`; only with `via: fake` and `origin: resolver`. */
+    /**
+     * Only with `via: fake`. With `origin: resolver`: `dot`, `network` or
+     * `fallback`. With `origin: engine`: the path the error comes from, `dot`
+     * or `network`; absent for `overload` (ADR-086).
+     */
     public val upstream: String? = null,
     /** `resolver`, `engine` or `block` (ADR-051). */
     public val origin: String,
     @SerialName("ms") public val latencyMs: Long? = null,
+    /** `flow_open.id` of the app's UDP/53 flow; only with `via: passive`. */
     public val flowId: Long? = null,
     public val ech: List<String> = emptyList(),
+    /**
+     * Only with `origin: engine`: `overload`, `no_servers` or the class of the
+     * last error (`timeout`, `tls_verify`, `tls_handshake`, `refused`,
+     * `unreachable`, `permission`, `protect`, `other`; ADR-082, ADR-086).
+     */
+    public val err: String? = null,
 ) : EngineEvent {
     init {
         require(rcode >= 0) { "bad rcode" }

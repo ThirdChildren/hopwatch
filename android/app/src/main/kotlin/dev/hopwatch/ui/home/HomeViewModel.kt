@@ -13,6 +13,8 @@ import dev.hopwatch.core.engine.EngineBinding
 import dev.hopwatch.core.engine.EngineStats
 import dev.hopwatch.core.engine.EngineVersion
 import dev.hopwatch.core.engine.GomobileEngineBinding
+import dev.hopwatch.geo.GeoStatus
+import dev.hopwatch.vpn.DnsStatus
 import dev.hopwatch.vpn.VpnState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -59,6 +61,10 @@ class HomeViewModel(
     private val formatBytes: (Long) -> String = Long::toString,
     /** `ApplicationInfo.FLAG_DEBUGGABLE` of the installed APK. */
     debugBuild: Boolean = false,
+    /** Interception and Private DNS of the running VPN (P7b); null while it is off. */
+    private val dnsStatus: StateFlow<DnsStatus?> = MutableStateFlow(null),
+    /** The GeoIP databases (finding 26). */
+    private val geoStatus: StateFlow<GeoStatus> = MutableStateFlow(GeoStatus()),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
@@ -86,12 +92,27 @@ class HomeViewModel(
             .flowOn(computeDispatcher)
 
     val uiState: StateFlow<HomeUiState> =
-        combine(local, vpnState, statsFlow) { l, vpn, s -> l.toUiState(vpn, s) }
+        combine(local, vpnState, statsFlow, dnsStatus, geoStatus.map(GeoSummary::of)) { l, vpn, s, dns, geo ->
+            l.toUiState(vpn, s).copy(dns = dns.takeIf { vpn is VpnState.On }, geo = geo)
+        }.stateIn(
+            scope = viewModelScope,
+            // Stop polling as soon as the screen is not visible.
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 0),
+            initialValue =
+                local.value.toUiState(vpnState.value, stats = null).copy(
+                    dns = dnsStatus.value.takeIf { vpnState.value is VpnState.On },
+                    geo = GeoSummary.of(geoStatus.value),
+                ),
+        )
+
+    /** For Informazioni: only the GeoIP state, without polling the engine. */
+    val geo: StateFlow<GeoSummary> =
+        geoStatus
+            .map(GeoSummary::of)
             .stateIn(
-                scope = viewModelScope,
-                // Stop polling as soon as the screen is not visible.
-                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 0),
-                initialValue = local.value.toUiState(vpnState.value, stats = null),
+                viewModelScope,
+                SharingStarted.WhileSubscribed(stopTimeoutMillis = 0),
+                GeoSummary.of(geoStatus.value),
             )
 
     init {
@@ -260,6 +281,8 @@ class HomeViewModel(
                         hasLocalNetworkPermission = hasLocalNetworkPermission,
                         formatBytes = { Formatter.formatShortFileSize(app, it) },
                         debugBuild = graph.debuggable,
+                        dnsStatus = graph.dnsStatus,
+                        geoStatus = graph.geoDatabases.status,
                     )
                 }
             }

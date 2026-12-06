@@ -40,6 +40,14 @@ data class TunConfig(
     val dnsServers: List<String>,
     val metered: Boolean,
 ) {
+    /**
+     * `fakeDns` of the engine config (ADR-039): the address given to
+     * `addDnsServer`, or empty when the TUN has no DNS server. Coherent by
+     * construction, so the engine never relays for a DNS the system does not
+     * use, nor misses the queries of one it does.
+     */
+    val fakeDns: String get() = dnsServers.singleOrNull().orEmpty()
+
     fun applyTo(builder: TunBuilder) {
         builder.setSession(session)
         builder.setMtu(mtu)
@@ -50,12 +58,27 @@ data class TunConfig(
     }
 
     companion object {
+        /** The fake DNS (ADR-039): IPv4 only, in the /30 of the TUN, so it never leaves the TUN. */
+        const val FAKE_DNS: String = "10.111.222.2"
+
+        /**
+         * M1 (docs/plans/M1.md, P7b): [m0] plus `addDnsServer(FAKE_DNS)` when
+         * "Intercept DNS" is on (the default): the queries of `netd` enter the
+         * TUN and reach the engine's relay. Off, the TUN is the one of M0 and
+         * the system resolves on the underlying network (ADR-034, ADR-039
+         * point 9).
+         */
+        fun m1(
+            session: String,
+            interceptDns: Boolean,
+        ): TunConfig = m0(session).copy(dnsServers = if (interceptDns) listOf(FAKE_DNS) else emptyList())
+
         /**
          * M0 (docs/plans/M0.md §5, P6a): IPv4 /30 and IPv6 ULA /126, default
          * routes for both families (also on IPv4-only networks, so that IPv6
-         * never leaks around the VPN), MTU 1500, no DNS server (ADR-013: the
-         * DNS servers of the default network are used and the queries are
-         * forwarded as ordinary traffic) and `setMetered(false)`, which makes
+         * never leaks around the VPN), MTU 1500, no DNS server (ADR-034: the
+         * system then resolves on the underlying network, outside the TUN)
+         * and `setMetered(false)`, which makes
          * the VPN inherit the metered state of the underlying network.
          */
         fun m0(session: String): TunConfig =

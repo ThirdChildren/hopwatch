@@ -59,6 +59,38 @@ class SchemaFreezeTest {
     }
 
     /**
+     * ADR-086 (finding 56): `dns_queries.flowId` and `err` are part of
+     * version 1, both nullable, and only `ts` and `qname` are indexed.
+     */
+    @Test
+    fun dnsQueriesHaveFlowIdAndErr() {
+        val dnsQueries =
+            schema()["database"]!!
+                .jsonObject["entities"]!!
+                .jsonArray
+                .map { it.jsonObject }
+                .single { it["tableName"]!!.jsonPrimitive.content == "dns_queries" }
+        val fields =
+            dnsQueries["fields"]!!.jsonArray.associate {
+                val field = it.jsonObject
+                field["columnName"]!!.jsonPrimitive.content to field
+            }
+
+        assertEquals("INTEGER", fields.getValue("flowId")["affinity"]!!.jsonPrimitive.content)
+        assertEquals("TEXT", fields.getValue("err")["affinity"]!!.jsonPrimitive.content)
+        for (column in listOf("flowId", "err")) {
+            assertEquals("$column must be nullable", false, fields.getValue(column).isNotNull())
+        }
+        val indexed =
+            (dnsQueries["indices"] as? JsonArray)
+                .orEmpty()
+                .map { index -> index.jsonObject["columnNames"]!!.jsonArray.map { it.jsonPrimitive.content } }
+        assertEquals(listOf(listOf("ts"), listOf("qname")), indexed)
+    }
+
+    private fun JsonObject.isNotNull(): Boolean = this["notNull"]?.jsonPrimitive?.content == "true"
+
+    /**
      * A database file created only from the exported SQL is opened by Room
      * without complaint: Room compares the identity hash stored by the
      * schema's setup queries with the one of the code.

@@ -344,6 +344,27 @@ class EngineEventsTest {
         assertEquals(7L, passive.flowId)
         assertNull(passive.upstream)
         assertNull(passive.ttl)
+        assertNull(passive.err)
+    }
+
+    @Test
+    fun decodesTheErrorOfAnEngineAnswer() {
+        // ADR-086: with origin engine the event says the error class and the path it comes from.
+        val failed =
+            decodeOne<DnsEvent>(
+                """{"t":"dns","ts":3,"qname":"example.org","qtype":"AAAA","rcode":2,"answers":[],"uid":1051,""" +
+                    """"via":"fake","upstream":"dot","origin":"engine","ms":4001,"err":"timeout"}""",
+            )
+        val overload =
+            decodeOne<DnsEvent>(
+                """{"t":"dns","ts":3,"qname":"a","qtype":"A","rcode":2,"answers":[],"uid":-1,""" +
+                    """"via":"fake","origin":"engine","err":"overload"}""",
+            )
+
+        assertEquals("timeout", failed.err)
+        assertEquals("dot", failed.upstream)
+        assertEquals("overload", overload.err)
+        assertNull(overload.upstream)
     }
 
     @Test

@@ -669,6 +669,119 @@ class EventIngestorTest {
             assertEquals("passive", passive.via)
             assertEquals(60L, passive.ttl)
             assertEquals(10_123, passive.uid)
+            // ADR-086: flowId as flows.id, err from origin, rcode, upstream and the engine's class.
+            val (failedRow, passiveRow) = h.db.dnsQueryDao().all()
+            val session =
+                h.db
+                    .sessionDao()
+                    .all()
+                    .single()
+            assertNull(failedRow.flowId)
+            assertEquals("other", failedRow.err)
+            assertEquals(FlowId.of(session.id, 7), passiveRow.flowId)
+            assertNull(passiveRow.err)
+            h.close()
+        }
+
+    @Test
+    fun errAndFlowIdFollowAdr086() =
+        runTest {
+            val h = harness()
+            h.consume(
+                1,
+                """{"t":"dns","ts":$BASE_TS,"qname":"a.example","qtype":"A","rcode":3,"answers":[],""" +
+                    """"uid":-1,"via":"fake","upstream":"dot","origin":"resolver","ms":9}""",
+                """{"t":"dns","ts":$BASE_TS,"qname":"b.example","qtype":"A","rcode":2,"answers":[],""" +
+                    """"uid":-1,"via":"fake","upstream":"dot","origin":"engine","ms":4001,"err":"tls_verify"}""",
+                """{"t":"dns","ts":$BASE_TS,"qname":"c.example","qtype":"A","rcode":2,"answers":[],""" +
+                    """"uid":-1,"via":"fake","upstream":"network","origin":"engine","ms":1,"err":"no_servers"}""",
+                """{"t":"dns","ts":$BASE_TS,"qname":"d.example","qtype":"A","rcode":2,"answers":[],""" +
+                    """"uid":-1,"via":"fake","origin":"engine","ms":0,"err":"overload"}""",
+                """{"t":"dns","ts":$BASE_TS,"qname":"e.example","qtype":"A","rcode":2,"answers":[],""" +
+                    """"uid":-1,"via":"fake","upstream":"network","origin":"engine","ms":2001,"err":"timeout"}""",
+                // A fake answer never stores a flowId, even if an engine sent one.
+                """{"t":"dns","ts":$BASE_TS,"qname":"f.example","qtype":"A","rcode":0,"answers":[],""" +
+                    """"uid":-1,"via":"fake","upstream":"network","origin":"resolver","flowId":4}""",
+            )
+            settle()
+
+            val rows = h.db.dnsQueryDao().all()
+            assertEquals(
+                listOf("nxdomain", "dot_tls_verify", "no_servers", "overload", "network_timeout", null),
+                rows.map { it.err },
+            )
+            assertEquals(listOf("dot", "dot", "network", null, "network", "network"), rows.map { it.upstream })
+            assertTrue(rows.all { it.flowId == null })
+            h.close()
+        }
+
+    @Test
+    fun passiveAnswerKeepsTheUidOfItsFlowEvenForASystemUid() =
+        runTest {
+            val h = harness()
+            h.consume(
+                1,
+                // A system daemon with its own DNS: the UID of the UDP/53 flow is reliable (ADR-086 point 4).
+                """{"t":"dns","ts":$BASE_TS,"qname":"example.org","qtype":"A","rcode":0,""" +
+                    """"answers":["203.0.113.5"],"ttl":60,"uid":1000,"via":"passive","origin":"resolver",""" +
+                    """"ms":18,"flowId":3}""",
+                open(1, ts = BASE_TS + 1_000, dst = "203.0.113.5", uid = 10_050),
+            )
+            settle()
+
+            val query =
+                h.db
+                    .dnsQueryDao()
+                    .all()
+                    .single()
+            assertEquals(1_000, query.uid)
+            assertEquals("owner", query.uidSrc)
+            assertEquals("no correlation for an owned answer", 0L, h.ingestor.stats().dnsCorrelated)
+            h.close()
+        }
+
+    @Test
+    fun passiveAnswerWithoutUidIsCorrelated() =
+        runTest {
+            val h = harness()
+            h.consume(
+                1,
+                """{"t":"dns","ts":$BASE_TS,"qname":"example.org","qtype":"A","rcode":0,""" +
+                    """"answers":["203.0.113.5"],"ttl":60,"uid":-1,"via":"passive","origin":"resolver",""" +
+                    """"flowId":3}""",
+                open(1, ts = BASE_TS + 1_000, dst = "203.0.113.5", uid = 10_050),
+            )
+            settle()
+
+            val query =
+                h.db
+                    .dnsQueryDao()
+                    .all()
+                    .single()
+            assertEquals(10_050, query.uid)
+            assertEquals("correlated", query.uidSrc)
+            h.close()
+        }
+
+    @Test
+    fun fakeAnswerWithASystemUidIsStillCorrelated() =
+        runTest {
+            // netd (1051) asks for the apps: its UID says nothing (ADR-039 point 6).
+            val h = harness()
+            h.consume(
+                1,
+                dns(ts = BASE_TS, uid = 1_051, answers = """"203.0.113.5""""),
+                open(1, ts = BASE_TS + 1_000, dst = "203.0.113.5", uid = 10_050),
+            )
+            settle()
+
+            val query =
+                h.db
+                    .dnsQueryDao()
+                    .all()
+                    .single()
+            assertEquals(10_050, query.uid)
+            assertEquals("correlated", query.uidSrc)
             h.close()
         }
 

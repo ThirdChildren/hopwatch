@@ -11,7 +11,9 @@
     <string name="home_vpn_title">Local VPN</string>
     <string name="home_vpn_off">Off. App traffic does not go through HopWatch.</string>
     <string name="home_vpn_starting">Starting…</string>
-    <string name="home_vpn_on">On: the TCP and UDP traffic of the apps in this profile goes through the HopWatch engine (DNS does not, see below).</string>
+    <string name="home_vpn_on">On: the TCP and UDP traffic of the apps in this profile goes through the HopWatch engine (DNS included if \"Intercept DNS\" is on).</string>
+    <string name="home_vpn_on_with_dns">On: the TCP and UDP traffic of the apps in this profile, DNS included, goes through the HopWatch engine.</string>
+    <string name="home_vpn_on_without_dns">On: the TCP and UDP traffic of the apps in this profile goes through the HopWatch engine, DNS does not (\"Intercept DNS\" is off).</string>
     <string name="home_vpn_stopping">Stopping…</string>
     <string name="home_vpn_start">Start</string>
     <string name="home_vpn_stop">Stop</string>
@@ -48,13 +50,36 @@
     <string name="home_stats_bytes">Sent %1$s · received %2$s</string>
     <string name="home_stats_protect_errors">Unprotected sockets: %1$d. Please report it: there may be a routing loop.</string>
 
+    <string name="home_dns_title">DNS</string>
+    <string name="home_dns_intercept_off">\"Intercept DNS\" is off: DNS queries do not go through HopWatch, which does not see the names asked for.</string>
+    <string name="home_dns_unknown">DNS queries go through HopWatch, which forwards them unencrypted to the DNS servers of the Wi-Fi or mobile network, unless Private DNS is in \"hostname\" mode: then Android encrypts them first and HopWatch only sees the resolver. Reading the Private DNS mode…</string>
+    <string name="home_dns_settings_unreadable">HopWatch\'s settings cannot be read: in this session \"Intercept DNS\" is off, DNS queries do not go through HopWatch and the names asked for are not seen.</string>
+    <string name="home_dns_visible">Apps ask HopWatch for names: HopWatch sees them and forwards them unencrypted to the DNS servers of the Wi-Fi or mobile network, even when Android would encrypt them without HopWatch, so the network and the carrier see them too.</string>
+    <string name="home_dns_strict">Private DNS \"%1$s\": Android encrypts the queries (DNS over TLS) before they reach HopWatch, which only sees the connections to the resolver, not the names asked for. With Private DNS set to \"Automatic\" or \"Off\" HopWatch sees the names, but in this version it forwards them unencrypted to the DNS servers of the Wi-Fi or mobile network, and the carrier sees them; encrypted forwarding comes with the next version.</string>
+    <string name="home_dns_strict_not_applied">The Private DNS \"%1$s\" set in Android does not apply inside the VPN: queries go unencrypted through HopWatch to the DNS servers of the Wi-Fi or mobile network, not to %1$s.</string>
+    <string name="home_geo_title">GeoIP</string>
+    <string name="home_geo_loading">Loading the GeoIP databases…</string>
+    <string name="home_geo_ready">DB-IP Lite databases loaded. Country: %1$s. ASN: %2$s.</string>
+    <string name="home_geo_month_unknown">unknown release date</string>
+    <string name="home_geo_not_shipped">not included</string>
+    <string name="home_geo_absent">No GeoIP databases in this build: connections have no country or ASN.</string>
+    <string name="home_geo_unavailable">GeoIP not available: a database does not load even from a fresh copy, so connections stay without country or ASN. If it keeps happening, reinstall the app.</string>
+    <string name="home_geo_country_note">The country is where DB-IP places the IP address, not necessarily where the server is.</string>
     <string name="home_limits_title">What HopWatch cannot see</string>
     <string name="home_limits_connectivity_check">GrapheneOS connectivity checks: they leave through the Wi-Fi or mobile network without going through the VPN.</string>
     <string name="home_limits_profiles">Traffic of other user profiles: each profile has its own VPN, so HopWatch must be installed and started in each one.</string>
     <string name="home_limits_carrier">Carrier calls and SMS (VoLTE included) and the location derived from cell towers.</string>
     <string name="home_limits_before_start">Traffic before the VPN starts: turn on \"Always-on VPN\" and \"Block connections without VPN\".</string>
-    <string name="home_limits_dns">In this version DNS queries, Private DNS included, do not go through the VPN: the system resolves them directly on the Wi-Fi or mobile network.</string>
-    <string name="home_limits_ping">In this version ping (ICMP) is not forwarded: it gets no reply while HopWatch is on.</string>
+    <string name="home_limits_ping">Ping (ICMP): in this version it is not forwarded and gets no reply while HopWatch is on.</string>
+    <string name="home_limits_multicast">Multicast and broadcast: what enters the VPN is dropped without being recorded (some apps may not find devices on the local network); what the system sends directly on Wi-Fi does not go through HopWatch.</string>
+    <string name="home_limits_private_dns">Names asked with Private DNS in \"hostname\" mode: Android encrypts them (DNS over TLS) before they reach HopWatch, which only sees the resolver\'s name.</string>
+    <string name="home_limits_own_dns">Names asked by apps that use their own DNS over TCP or encrypted (DNS over HTTPS or DNS over TLS): HopWatch only sees the connection to their resolver.</string>
+    <string name="home_limits_dns_cache">Repeated queries answered by the Android cache or by the app\'s own: they never reach HopWatch.</string>
+    <string name="home_limits_dns_attribution">Which app asked for a name: queries go through the Android DNS service, so HopWatch attributes them to apps by correlating them with the connection that follows, and may get it wrong or fail.</string>
+    <string name="home_limits_ech">The site name in connections with ECH (Encrypted Client Hello): it is encrypted, HopWatch shows the one derived from DNS, if any.</string>
+    <string name="home_limits_quic">The site name in QUIC (HTTP/3) connections: for now HopWatch derives it from DNS only, with the limits below.</string>
+    <string name="home_limits_dns_name">A name derived from DNS (QUIC connections, connections with ECH or without a name in clear) is the last one asked for that IP address by any app: with shared servers it can be another site, and an app with its own DNS can change it. It is a hint, not proof.</string>
+    <string name="home_limits_country">Where a server really is: the country is where DB-IP places the IP address, and for CDNs, anycast and VPNs it can be wrong.</string>
     <string name="home_about">About and licenses</string>
 
     <string name="notification_channel_status">VPN status</string>
@@ -62,7 +87,7 @@
     <string name="notification_channel_errors">VPN errors</string>
     <string name="notification_channel_errors_description">Alerts when the HopWatch VPN stops because of an error.</string>
     <string name="notification_status_title">HopWatch is on</string>
-    <string name="notification_status_text">The TCP and UDP traffic of this profile goes through the local VPN (DNS does not).</string>
+    <string name="notification_status_text">The TCP and UDP traffic of this profile goes through the local VPN (DNS included if \"Intercept DNS\" is on).</string>
     <string name="notification_action_stop">Stop</string>
     <string name="notification_error_title">HopWatch stopped</string>
     <string name="notification_error_tun">The VPN interface stopped working and the VPN was closed. Open HopWatch to start it again.</string>
@@ -70,7 +95,7 @@
 
     <string name="about_title">About</string>
     <string name="about_back">Back</string>
-    <string name="about_privacy">In this version HopWatch only forwards the traffic, without analysing it: the analysis of connection metadata comes in the next versions. It sends nothing off the phone: no telemetry, analytics or crash reports.</string>
+    <string name="about_privacy">HopWatch records the metadata of the apps\' connections (which app, where to, with which name, how much data) only in the phone\'s internal storage, without keeping their content: it only reads the names and addresses in DNS queries and answers and the names at the start of TLS and HTTP connections. It exports data only when you ask and sends nothing off the phone: no telemetry, analytics or crash reports.</string>
     <string name="about_project_title">HopWatch</string>
     <string name="about_project_body">Free software, released under the GNU GPL version 3 or later (GPL-3.0-or-later), without any warranty.</string>
     <string name="about_project_source">Source code</string>
@@ -108,7 +133,7 @@
     <string name="settings_usage_open">Open \"Usage access\"</string>
     <string name="settings_dns_title">DNS</string>
     <string name="settings_dns_switch">Intercept DNS</string>
-    <string name="settings_dns_text">The apps\' DNS queries go through HopWatch, which then sees the names asked for. Applies from the next VPN start; in this version the queries do not go through the VPN yet, whatever the choice.</string>
+    <string name="settings_dns_text">Apps ask HopWatch for names, so HopWatch sees them and forwards them unencrypted to the DNS servers of the Wi-Fi or mobile network. Applies from the next VPN start. When off, queries do not go through HopWatch: Android resolves them directly on the network and HopWatch does not see the names asked for.</string>
     <string name="settings_storage_title">Storage used</string>
     <string name="settings_storage_size">Database: %1$s</string>
     <string name="settings_storage_unknown">Database: size not available</string>

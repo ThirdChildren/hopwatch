@@ -57,7 +57,9 @@ import java.util.concurrent.atomic.AtomicLong
  * - Sessions: [SessionTracker]. At `runEnded` the flows still open are
  *   closed with `lost` (ADR-068).
  * - DNS queries without an app UID are attributed to the first flow towards
- *   one of their answers within 30 s ([DnsCorrelator], ADR-039 point 6).
+ *   one of their answers within 30 s ([DnsCorrelator], ADR-039 point 6);
+ *   passive answers with a known UID keep it ([ownsQuery], ADR-086). `err`
+ *   and the `flowId` of passive answers follow ADR-086 ([DnsOutcome]).
  * - A failed transaction is counted and its events are dropped: retrying a
  *   failing write forever would stall the VPN.
  * - Context (P8b, ADR-045): `screenOn` is the state at the flow's `startTs`
@@ -440,7 +442,7 @@ class EventIngestor(
         sessionId: Long,
         event: DnsEvent,
     ) {
-        val owner = Uids.isApp(event.uid)
+        val owner = ownsQuery(event)
         val entity =
             DnsQueryEntity(
                 sessionId = sessionId,
@@ -456,6 +458,9 @@ class EventIngestor(
                 upstream = event.upstream,
                 origin = event.origin,
                 latencyMs = event.latencyMs,
+                // ADR-086: the app's UDP/53 flow of a passive answer, as `flows.id`.
+                flowId = if (event.via == VIA_PASSIVE) event.flowId?.let { FlowId.of(sessionId, it) } else null,
+                err = DnsOutcome.of(event),
             )
         val query =
             if (owner) {
@@ -638,6 +643,18 @@ class EventIngestor(
     companion object {
         /** ECH public names kept per `dns` event (an HTTPS answer has one or two). */
         const val MAX_ECH_NAMES_PER_EVENT: Int = 16
+
+        private const val VIA_PASSIVE = "passive"
+
+        /**
+         * The event names the app of the query (`uidSrc = owner`), so no
+         * correlation is needed: with `via: passive` any known UID, which is
+         * the UID of the app's own UDP/53 flow, also a system one (ADR-086,
+         * finding 56); with `via: fake` only an app UID, since the queries
+         * of `netd` carry its UID or the resolver's (ADR-039 point 6).
+         */
+        internal fun ownsQuery(event: DnsEvent): Boolean =
+            if (event.via == VIA_PASSIVE) event.uid >= 0 else Uids.isApp(event.uid)
     }
 
     private class PendingDns(

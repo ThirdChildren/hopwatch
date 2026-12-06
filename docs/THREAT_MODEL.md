@@ -23,18 +23,27 @@ HopWatch è uno strumento di **visibilità**: ti fa vedere cosa fanno le app sul
 | Chiamate e SMS dell'operatore (anche VoLTE/VoWiFi) | Viaggiano su reti IMS separate, fuori dalla VPN delle app |
 | Posizione che l'operatore ricava dalle celle | Avviene nella rete radio, non nel traffico IP del telefono |
 | Connectivity check di GrapheneOS | Non passano dalla VPN (servono a verificare ogni rete sottostante) |
-| Query DNS in M0 (anche con Private DNS) | Senza DNS fittizio `netd` le risolve direttamente sulla rete sottostante, fuori dalla VPN (ADR-034); il DNS fittizio arriva in M1 |
+| Query DNS con "Intercetta DNS" spento | Senza DNS fittizio `netd` le risolve direttamente sulla rete sottostante, fuori dalla VPN (ADR-034) |
 | Ping (ICMP) in M0 | Non viene inoltrato: nessuna risposta finché la VPN è attiva (ADR-027) |
 | Traffico di altri profili utente | Ogni profilo ha la sua VPN: serve un'istanza dell'app per profilo |
 | Traffico prima che la VPN parta all'avvio | Va attivato "VPN sempre attiva" + "Blocca connessioni senza VPN" |
 | Query DNS con Private DNS in modalità "nome host" | Sono cifrate (DoT): si vede solo il resolver |
-| Nome del sito con ECH | Il ClientHello è cifrato: ripiego sulla cache DNS, se disponibile |
+| Query DNS di un'app con un proprio resolver via TCP o cifrato (DoH/DoT) | Si vede solo la connessione verso il resolver (finding 59) |
+| Query ripetute servite dalla cache di Android o dell'app stessa | Non arrivano a HopWatch |
+| Quale app ha chiesto un nome | Le query passano da `netd`: se il motore non ottiene l'UID dell'app, attribuzione per correlazione con il flusso successivo, che può sbagliare o non riuscire; le risposte DNS osservate sui flussi UDP/53 di un'app hanno l'UID del flusso (ADR-086) |
+| Nome mostrato per un IP quando viene dal DNS (QUIC, ECH, connessioni senza nome in chiaro) | È l'ultimo nome chiesto per quell'IP da una qualunque app: con server condivisi può essere un altro sito, e un'app con un proprio DNS può cambiarlo (finding 57; correzione nel motore in P5d). È un indizio, non una prova |
+| Nome del sito con ECH | Il ClientHello è cifrato: si usa il nome dal DNS, con i limiti della riga precedente |
+| Nome del sito in QUIC | Fino a M2 solo dal DNS, con gli stessi limiti |
+| Multicast e broadcast | Quello che entra nella VPN viene scartato senza registrarlo (alcune app potrebbero non trovare i dispositivi in rete locale); quello che il sistema manda direttamente sul Wi-Fi non passa da HopWatch |
+| Posizione reale del server | Il paese è quello in cui DB-IP colloca l'IP: CDN, anycast e VPN lo falsano (finding 26) |
 | Traffico delle app escluse dalla VPN | Per scelta dell'utente |
 
 ## Rischi introdotti dall'app stessa
 
 | Rischio | Mitigazione |
 |---|---|
+| In P7b le query intercettate escono in chiaro verso i DNS della rete, anche quando Android, senza HopWatch, le cifrerebbe (DoT automatico) | La Home lo dice nella card DNS; con il DNS privato "nome host" lo spiega e indica la conseguenza del passaggio a "Automatico"/"Disattivato"; DoT verso il resolver scelto da P7c |
+| DNS privato "nome host" non applicato alla VPN (`StrictNotApplied`, da verificare sul Pixel): le query che l'utente aveva scelto di cifrare escono in chiaro verso i DNS della rete | Oggi l'avviso è solo nella Home (notifica: P7c). "Intercetta DNS" è attivo di default, quindi fino a P7c vale per tutti gli utenti |
 | Il DB è una cronologia completa delle connessioni | Storage interno, `allowBackup=false`, retention, export esplicito, nessun ContentProvider esportato |
 | L'app vede tutto il traffico: un bug può romperlo o farlo trapelare | Forwarding semplice e testato, crash → stop pulito + notifica, revisione `privacy-reviewer` |
 | Permessi sulle altre app: `QUERY_ALL_PACKAGES` (package, etichetta e versione di tutte le app del profilo) e, se concesso, `PACKAGE_USAGE_STATS` (cronologia d'uso di tutte le app del profilo) | Package letti solo per gli UID visti nei flussi, nessuna enumerazione completa, salvati in `apps`/`app_versions` (storage interno, mai fuori dal telefono). Accesso all'utilizzo: accesso speciale concesso solo dall'utente, usato solo se attivato anche nelle Impostazioni di HopWatch (spento di default, ADR-045); al flush si leggono solo gli eventi RESUMED/PAUSED/STOPPED degli ultimi 30 minuti, la cronologia resta in memoria e su disco va solo `appForeground`. Un HopWatch compromesso con l'accesso concesso vedrebbe la cronologia d'uso di tutte le app del profilo |

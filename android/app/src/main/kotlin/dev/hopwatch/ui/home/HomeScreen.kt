@@ -34,6 +34,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.hopwatch.R
 import dev.hopwatch.core.engine.EngineErrorCode
 import dev.hopwatch.ui.theme.HopWatchTheme
+import dev.hopwatch.vpn.DnsStatus
+import dev.hopwatch.vpn.PrivateDnsState
 import dev.hopwatch.vpn.VpnError
 import dev.hopwatch.vpn.VpnState
 
@@ -110,10 +112,12 @@ fun HomeScreen(
             )
             VpnCard(state = state, actions = actions)
             state.stats?.let { StatsCard(stats = it) }
+            state.dns?.let { DnsCard(status = it) }
             OutlinedButton(onClick = actions.onOpenConnections, modifier = Modifier.fillMaxWidth()) {
                 Text(text = stringResource(R.string.home_connections))
             }
             EngineCard(status = state.engine)
+            GeoCard(geo = state.geo)
             LimitsCard()
             TextButton(onClick = actions.onOpenSnapshot) {
                 Text(text = stringResource(R.string.home_snapshot))
@@ -200,7 +204,7 @@ private fun VpnCard(
     actions: HomeActions,
 ) {
     SectionCard(title = R.string.home_vpn_title) {
-        val (text, color) = vpnStatusText(state.vpn)
+        val (text, color) = vpnStatusText(state.vpn, state.vpnOnDns)
         Text(
             text = text,
             style = MaterialTheme.typography.bodyMedium,
@@ -247,13 +251,22 @@ private fun Note(
 }
 
 @Composable
-private fun vpnStatusText(vpn: VpnState): Pair<String, Color> {
+private fun vpnStatusText(
+    vpn: VpnState,
+    dns: VpnOnDns,
+): Pair<String, Color> {
     val normal = MaterialTheme.colorScheme.onSurface
     val error = MaterialTheme.colorScheme.error
+    val on =
+        when (dns) {
+            VpnOnDns.INCLUDED -> R.string.home_vpn_on_with_dns
+            VpnOnDns.EXCLUDED -> R.string.home_vpn_on_without_dns
+            VpnOnDns.UNKNOWN -> R.string.home_vpn_on
+        }
     return when (vpn) {
         VpnState.Off -> stringResource(R.string.home_vpn_off) to normal
         VpnState.Starting -> stringResource(R.string.home_vpn_starting) to normal
-        is VpnState.On -> stringResource(R.string.home_vpn_on) to normal
+        is VpnState.On -> stringResource(on) to normal
         VpnState.Stopping -> stringResource(R.string.home_vpn_stopping) to normal
         is VpnState.Error -> stringResource(errorText(vpn)) to error
     }
@@ -347,14 +360,80 @@ private fun EngineCard(status: EngineStatus) {
     }
 }
 
+/**
+ * Interception and Private DNS of the running VPN (ADR-039 point 7). With
+ * "Intercept DNS" on and Private DNS off or automatic, the names are seen and
+ * leave in clear to the DNS servers of the network (P7b; DoT comes with P7c).
+ */
+@Composable
+private fun DnsCard(status: DnsStatus) {
+    SectionCard(title = R.string.home_dns_title) {
+        val normal = MaterialTheme.colorScheme.onSurface
+        val serverName =
+            when (val privateDns = status.privateDns) {
+                is PrivateDnsState.Strict -> privateDns.serverName
+                is PrivateDnsState.StrictNotApplied -> privateDns.serverName
+                else -> ""
+            }
+        val (text, color) =
+            when (DnsNote.of(status)) {
+                DnsNote.SETTINGS_UNREADABLE -> {
+                    stringResource(R.string.home_dns_settings_unreadable) to MaterialTheme.colorScheme.error
+                }
+
+                DnsNote.INTERCEPT_OFF -> {
+                    stringResource(R.string.home_dns_intercept_off) to normal
+                }
+
+                DnsNote.READING -> {
+                    stringResource(R.string.home_dns_unknown) to normal
+                }
+
+                DnsNote.VISIBLE -> {
+                    stringResource(R.string.home_dns_visible) to normal
+                }
+
+                DnsNote.STRICT -> {
+                    stringResource(R.string.home_dns_strict, serverName) to normal
+                }
+
+                DnsNote.STRICT_NOT_APPLIED -> {
+                    stringResource(R.string.home_dns_strict_not_applied, serverName) to MaterialTheme.colorScheme.error
+                }
+            }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = color,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+}
+
+/** State of the GeoIP databases and what their country means (finding 26). */
+@Composable
+private fun GeoCard(geo: GeoSummary) {
+    SectionCard(title = R.string.home_geo_title) {
+        GeoSummaryText(geo)
+    }
+}
+
 private val limits =
     listOf(
         R.string.home_limits_connectivity_check,
         R.string.home_limits_profiles,
         R.string.home_limits_before_start,
         R.string.home_limits_carrier,
-        R.string.home_limits_dns,
         R.string.home_limits_ping,
+        R.string.home_limits_multicast,
+        R.string.home_limits_private_dns,
+        R.string.home_limits_own_dns,
+        R.string.home_limits_dns_cache,
+        R.string.home_limits_dns_attribution,
+        R.string.home_limits_ech,
+        R.string.home_limits_quic,
+        R.string.home_limits_dns_name,
+        R.string.home_limits_country,
     )
 
 @Composable
@@ -379,6 +458,8 @@ private fun HomeScreenOnPreview() {
                     engine = EngineStatus.Ready(engineVersion = "engine/0.2.0+api.2"),
                     vpn = VpnState.On(alwaysOn = true, lockdown = true, stopIgnored = true),
                     debugBuild = true,
+                    dns = DnsStatus(intercept = true, privateDns = PrivateDnsState.StrictNotApplied("dns.example")),
+                    geo = GeoSummary.Ready(countryMonth = "2026-12", asnMonth = "2026-12"),
                     stats =
                         HomeStats(
                             tcpActive = 12,

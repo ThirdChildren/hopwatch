@@ -111,4 +111,18 @@ class EngineStatsParsingTest {
             assertNull("\"$json\" must not parse", EngineStats.parseOrNull(json))
         }
     }
+
+    @Test
+    fun parsesGeoDbMetadata() {
+        assertEquals(
+            GeoDbMetadata(kind = "country", type = "DBIP-Country-Lite", buildEpoch = 1_764_547_200, ipVersion = 6),
+            GeoDbMetadata.parseOrNull(
+                """{"kind":"country","type":"DBIP-Country-Lite","buildEpoch":1764547200,"ipVersion":6}""",
+            ),
+        )
+        // An unloaded database: only the kind.
+        assertEquals(GeoDbMetadata(kind = "asn"), GeoDbMetadata.parseOrNull("""{"kind":"asn"}"""))
+        assertNull(GeoDbMetadata.parseOrNull("""{"buildEpoch":"soon"}"""))
+        assertNull(GeoDbMetadata.parseOrNull("not json"))
+    }
 }

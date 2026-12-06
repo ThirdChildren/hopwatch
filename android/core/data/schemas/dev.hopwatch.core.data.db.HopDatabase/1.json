@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "dd9376c9a80b316ef98bada74bfb1cbc",
+    "identityHash": "333aac217b17164aa5f91fb220a8a0fd",
     "entities": [
       {
         "tableName": "sessions",
@@ -371,7 +371,7 @@
       },
       {
         "tableName": "dns_queries",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `ts` INTEGER NOT NULL, `qname` TEXT NOT NULL, `qtype` TEXT NOT NULL, `rcode` INTEGER NOT NULL, `answers` TEXT NOT NULL, `ttl` INTEGER NOT NULL, `uid` INTEGER, `uidSrc` TEXT NOT NULL, `via` TEXT NOT NULL, `upstream` TEXT, `origin` TEXT NOT NULL, `latencyMs` INTEGER)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `ts` INTEGER NOT NULL, `qname` TEXT NOT NULL, `qtype` TEXT NOT NULL, `rcode` INTEGER NOT NULL, `answers` TEXT NOT NULL, `ttl` INTEGER NOT NULL, `uid` INTEGER, `uidSrc` TEXT NOT NULL, `via` TEXT NOT NULL, `upstream` TEXT, `origin` TEXT NOT NULL, `latencyMs` INTEGER, `flowId` INTEGER, `err` TEXT)",
         "fields": [
           {
             "fieldPath": "id",
@@ -453,6 +453,16 @@
             "fieldPath": "latencyMs",
             "columnName": "latencyMs",
             "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "flowId",
+            "columnName": "flowId",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "err",
+            "columnName": "err",
+            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -573,7 +583,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'dd9376c9a80b316ef98bada74bfb1cbc')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '333aac217b17164aa5f91fb220a8a0fd')"
     ]
   }
 }

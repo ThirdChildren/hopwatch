@@ -8,6 +8,10 @@ import dev.hopwatch.core.engine.EngineErrorCode
 import dev.hopwatch.core.engine.EngineEventSink
 import dev.hopwatch.core.engine.EngineException
 import dev.hopwatch.core.engine.EngineStats
+import dev.hopwatch.geo.GeoDbState
+import dev.hopwatch.geo.GeoStatus
+import dev.hopwatch.vpn.DnsStatus
+import dev.hopwatch.vpn.PrivateDnsState
 import dev.hopwatch.vpn.VpnError
 import dev.hopwatch.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +47,8 @@ class HomeViewModelTest {
     private var networkPermission = true
     private var localNetworkPermission = true
     private val ready = EngineStatus.Ready(engineVersion = "engine/0.2.0+api.2")
+    private val dnsStatus = MutableStateFlow<DnsStatus?>(null)
+    private val geoStatus = MutableStateFlow(GeoStatus())
 
     @Before
     fun setUp() {
@@ -72,6 +78,8 @@ class HomeViewModelTest {
             "${it / 1_000} kB"
         },
         debugBuild = debugBuild,
+        dnsStatus = dnsStatus,
+        geoStatus = geoStatus,
         ioDispatcher = dispatcher,
         computeDispatcher = dispatcher,
     )
@@ -93,6 +101,120 @@ class HomeViewModelTest {
                 expectNoEvents()
             }
         }
+
+    @Test
+    fun dnsStateIsShownOnlyWhileTheVpnIsOn() =
+        runTest(dispatcher) {
+            val strict = DnsStatus(intercept = true, privateDns = PrivateDnsState.Strict("dns.example"))
+            viewModel().uiState.test {
+                skipItems(2)
+                // A stale value from a stopping service is not shown with the VPN off.
+                dnsStatus.value = strict
+                expectNoEvents()
+
+                vpnState.value = VpnState.On(alwaysOn = false, lockdown = false)
+                assertEquals(strict, awaitItem().dns)
+
+                // The counters of the running VPN arrive too: wait for the DNS change.
+                val notApplied = strict.copy(privateDns = PrivateDnsState.StrictNotApplied("dns.example"))
+                dnsStatus.value = notApplied
+                var state = awaitItem()
+                while (state.dns != notApplied) state = awaitItem()
+
+                vpnState.value = VpnState.Stopping
+                state = awaitItem()
+                while (state.vpn != VpnState.Stopping) state = awaitItem()
+                assertNull(state.dns)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun geoStateFollowsTheDatabases() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            vm.uiState.test {
+                assertEquals(GeoSummary.Loading, awaitItem().geo)
+                skipItems(1)
+
+                geoStatus.value =
+                    GeoStatus(
+                        GeoDbState.Loaded("DBIP-Country-Lite", "2026-12"),
+                        GeoDbState.Loaded("DBIP-ASN-Lite", null),
+                    )
+                assertEquals(GeoSummary.Ready(countryMonth = "2026-12", asnMonth = null), awaitItem().geo)
+
+                geoStatus.value = GeoStatus(GeoDbState.Failed, GeoDbState.Loaded("DBIP-ASN-Lite", "2026-12"))
+                assertEquals(GeoSummary.Unavailable, awaitItem().geo)
+            }
+        }
+
+    @Test
+    fun informazioniGetsTheGeoStateWithoutPolling() =
+        runTest(dispatcher) {
+            geoStatus.value = GeoStatus(GeoDbState.Absent, GeoDbState.Absent)
+            vpnState.value = VpnState.On(alwaysOn = false, lockdown = false)
+            val vm = viewModel()
+
+            vm.geo.test {
+                assertEquals(GeoSummary.Absent, awaitItem())
+                geoStatus.value = GeoStatus(GeoDbState.Failed, GeoDbState.Absent)
+                assertEquals(GeoSummary.Unavailable, awaitItem())
+            }
+            assertEquals(0, statsCalls)
+        }
+
+    @Test
+    fun dnsNoteOfEveryState() {
+        val strict = PrivateDnsState.Strict("dns.example")
+        assertEquals(
+            DnsNote.SETTINGS_UNREADABLE,
+            DnsNote.of(DnsStatus(intercept = false, privateDns = strict, settingsUnreadable = true)),
+        )
+        assertEquals(DnsNote.INTERCEPT_OFF, DnsNote.of(DnsStatus(intercept = false, privateDns = strict)))
+        assertEquals(DnsNote.READING, DnsNote.of(DnsStatus(intercept = true, privateDns = PrivateDnsState.Unknown)))
+        assertEquals(
+            DnsNote.VISIBLE,
+            DnsNote.of(DnsStatus(intercept = true, privateDns = PrivateDnsState.OffOrOpportunistic)),
+        )
+        assertEquals(DnsNote.STRICT, DnsNote.of(DnsStatus(intercept = true, privateDns = strict)))
+        assertEquals(
+            DnsNote.STRICT_NOT_APPLIED,
+            DnsNote.of(DnsStatus(intercept = true, privateDns = PrivateDnsState.StrictNotApplied("dns.example"))),
+        )
+    }
+
+    @Test
+    fun theOnTextSaysWhetherDnsIsIncluded() {
+        // Privacy review of P7b, L3.
+        assertEquals(VpnOnDns.UNKNOWN, HomeUiState().vpnOnDns)
+        assertEquals(
+            VpnOnDns.INCLUDED,
+            HomeUiState(dns = DnsStatus(intercept = true, privateDns = PrivateDnsState.Unknown)).vpnOnDns,
+        )
+        assertEquals(
+            VpnOnDns.EXCLUDED,
+            HomeUiState(dns = DnsStatus(intercept = false, privateDns = PrivateDnsState.Unknown)).vpnOnDns,
+        )
+        assertEquals(
+            VpnOnDns.EXCLUDED,
+            HomeUiState(dns = DnsStatus(false, PrivateDnsState.Unknown, settingsUnreadable = true)).vpnOnDns,
+        )
+    }
+
+    @Test
+    fun geoSummaryOfEveryState() {
+        val loaded = GeoDbState.Loaded("DBIP-Country-Lite", "2026-12")
+        assertEquals(GeoSummary.Loading, GeoSummary.of(GeoStatus()))
+        assertEquals(GeoSummary.Loading, GeoSummary.of(GeoStatus(loaded, GeoDbState.Pending)))
+        assertEquals(GeoSummary.Absent, GeoSummary.of(GeoStatus(GeoDbState.Absent, GeoDbState.Absent)))
+        assertEquals(GeoSummary.Unavailable, GeoSummary.of(GeoStatus(GeoDbState.Absent, GeoDbState.Failed)))
+        assertEquals(
+            GeoSummary.Ready(countryMonth = null, asnMonth = "2026-12", countryShipped = false),
+            GeoSummary.of(GeoStatus(GeoDbState.Absent, loaded)),
+        )
+        assertEquals(GeoSummary.Ready("2026-12", "2026-12"), GeoSummary.of(GeoStatus(loaded, loaded)))
+    }
 
     @Test
     fun otherApiLevelIsIncompatible() =

@@ -5,6 +5,7 @@ import androidx.room3.Room
 import androidx.room3.testing.MigrationTestHelper
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.hopwatch.core.data.db.entities.DnsQueryEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -45,6 +46,32 @@ class HopDatabaseMigrationTest {
             try {
                 assertEquals(0, db.sessionDao().count())
                 assertEquals(0, db.flowDao().countOpen())
+                // ADR-086: flowId and err of dns_queries round-trip on the system SQLite.
+                val id =
+                    db
+                        .dnsQueryDao()
+                        .insertAll(
+                            listOf(
+                                DnsQueryEntity(
+                                    sessionId = 1,
+                                    ts = 1_000,
+                                    qname = "example.org",
+                                    qtype = "A",
+                                    rcode = 3,
+                                    answers = "[]",
+                                    ttl = 0,
+                                    uidSrc = "owner",
+                                    uid = 1_000,
+                                    via = "passive",
+                                    origin = "resolver",
+                                    flowId = (1L shl 32) or 7L,
+                                    err = "nxdomain",
+                                ),
+                            ),
+                        ).single()
+                val row = db.dnsQueryDao().get(id)!!
+                assertEquals((1L shl 32) or 7L, row.flowId)
+                assertEquals("nxdomain", row.err)
             } finally {
                 db.close()
                 context.deleteDatabase(TEST_DB)

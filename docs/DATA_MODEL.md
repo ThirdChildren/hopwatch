@@ -101,6 +101,8 @@ Nessun contatore di pacchetti (il forwarder lavora sugli stream, ADR-040). Per l
 
 Indici: `(ts)`, `(qname)` (nessun indice su `flowId`, ADR-086).
 
+Schema versione 1 rigenerato in P7b con `flowId` ed `err` (identityHash `333aac217b17164aa5f91fb220a8a0fd`); `err` calcolato da `DnsOutcome.of` (`:core:data`, ingest) secondo ADR-086; per `via = passive` con `uid ≥ 0` `uidSrc = owner` e nessuna correlazione.
+
 ### `ech_public_names` (ADR-075)
 `public_name` ECH imparati dai record DNS `HTTPS`/`SVCB` (campo `ech` degli eventi `dns`), ripassati al motore a ogni `Start` (chiave `echFronts`) perché i fronti restino riconosciuti dopo un riavvio. La tabella curata dei fronti sta nel motore, non qui.
 

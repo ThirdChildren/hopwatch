@@ -2,6 +2,10 @@
 package dev.hopwatch.ui.home
 
 import dev.hopwatch.core.engine.EngineStats
+import dev.hopwatch.geo.GeoDbState
+import dev.hopwatch.geo.GeoStatus
+import dev.hopwatch.vpn.DnsStatus
+import dev.hopwatch.vpn.PrivateDnsState
 import dev.hopwatch.vpn.VpnState
 
 /** State of the engine library, read once at startup. */
@@ -53,9 +57,120 @@ data class HomeStats(
     }
 }
 
+/** The GeoIP databases as the Home and Informazioni show them (finding 26). */
+sealed interface GeoSummary {
+    data object Loading : GeoSummary
+
+    /**
+     * Release months (`YYYY-MM`) of the loaded databases, null when the
+     * metadata has no date; `*Shipped` false for one this build does not ship.
+     */
+    data class Ready(
+        val countryMonth: String?,
+        val asnMonth: String?,
+        val countryShipped: Boolean = true,
+        val asnShipped: Boolean = true,
+    ) : GeoSummary
+
+    /** This build has no GeoIP database (local build without `make geodata`). */
+    data object Absent : GeoSummary
+
+    /** A database could not be loaded even after a fresh copy: "GeoIP not available". */
+    data object Unavailable : GeoSummary
+
+    companion object {
+        fun of(status: GeoStatus): GeoSummary {
+            val states = listOf(status.country, status.asn)
+            return when {
+                states.any { it == GeoDbState.Pending } -> {
+                    Loading
+                }
+
+                states.any { it == GeoDbState.Failed } -> {
+                    Unavailable
+                }
+
+                states.all { it == GeoDbState.Absent } -> {
+                    Absent
+                }
+
+                else -> {
+                    Ready(
+                        countryMonth = (status.country as? GeoDbState.Loaded)?.month,
+                        asnMonth = (status.asn as? GeoDbState.Loaded)?.month,
+                        countryShipped = status.country != GeoDbState.Absent,
+                        asnShipped = status.asn != GeoDbState.Absent,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** The text of the DNS card (P7b; privacy review of P7b, L7 and M2). */
+enum class DnsNote {
+    /** "Intercept DNS" could not be read: this session runs without interception. */
+    SETTINGS_UNREADABLE,
+    INTERCEPT_OFF,
+
+    /** Private DNS mode still unknown: cautious text, valid for every mode. */
+    READING,
+    VISIBLE,
+    STRICT,
+    STRICT_NOT_APPLIED,
+    ;
+
+    companion object {
+        fun of(status: DnsStatus): DnsNote =
+            when {
+                status.settingsUnreadable -> {
+                    SETTINGS_UNREADABLE
+                }
+
+                !status.intercept -> {
+                    INTERCEPT_OFF
+                }
+
+                else -> {
+                    when (status.privateDns) {
+                        PrivateDnsState.Unknown -> READING
+                        PrivateDnsState.OffOrOpportunistic -> VISIBLE
+                        is PrivateDnsState.Strict -> STRICT
+                        is PrivateDnsState.StrictNotApplied -> STRICT_NOT_APPLIED
+                    }
+                }
+            }
+    }
+}
+
+/** What the "On" text says about DNS (privacy review of P7b, L3). */
+enum class VpnOnDns {
+    /** DNS goes through the engine too. */
+    INCLUDED,
+
+    /** "Intercept DNS" off (or unreadable): DNS does not go through HopWatch. */
+    EXCLUDED,
+
+    /** Not known yet: the text says "DNS included if Intercept DNS is on". */
+    UNKNOWN,
+    ;
+
+    companion object {
+        fun of(dns: DnsStatus?): VpnOnDns =
+            when (dns?.intercept) {
+                true -> INCLUDED
+                false -> EXCLUDED
+                null -> UNKNOWN
+            }
+    }
+}
+
 data class HomeUiState(
     val engine: EngineStatus = EngineStatus.Loading,
     val vpn: VpnState = VpnState.Off,
+    /** Interception and Private DNS while the VPN is on (P7b); null otherwise. */
+    val dns: DnsStatus? = null,
+    val geo: GeoSummary = GeoSummary.Loading,
     /** Shown counters; polled only while the screen is visible and the VPN is on. */
     val stats: HomeStats? = null,
     /** GrapheneOS "Network" permission revoked for HopWatch (`NetworkAccess`, ADR-037). */
@@ -94,6 +209,10 @@ data class HomeUiState(
     val showStop: Boolean get() = vpn is VpnState.On || vpn is VpnState.Starting || vpn is VpnState.Stopping
 
     val alwaysOn: Boolean get() = (vpn as? VpnState.On)?.alwaysOn == true
+
+    val dnsNote: DnsNote? get() = dns?.let(DnsNote::of)
+
+    val vpnOnDns: VpnOnDns get() = VpnOnDns.of(dns)
 
     val lockdown: Boolean get() = (vpn as? VpnState.On)?.lockdown == true
 

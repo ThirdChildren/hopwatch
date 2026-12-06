@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.hopwatch.feature.connections.ConnectionsRoute
 import dev.hopwatch.feature.connections.ConnectionsViewModel
 import dev.hopwatch.feature.connections.FlowDetailViewModel
@@ -47,7 +48,8 @@ fun HopWatchApp(
 
         Destination.ABOUT -> {
             BackHandler { destination = Destination.HOME }
-            AboutScreen(onBack = { destination = Destination.HOME })
+            val geo by homeViewModel.geo.collectAsStateWithLifecycle()
+            AboutScreen(onBack = { destination = Destination.HOME }, geo = geo)
         }
 
         Destination.SETTINGS -> {

@@ -74,3 +74,28 @@ public data class GeoDbStatus(
     public val country: Boolean = false,
     public val asn: Boolean = false,
 )
+
+/**
+ * Metadata returned by `LoadGeoDB` (docs/ENGINE_API.md):
+ * `{"kind":"country","type":"DBIP-Country-Lite","buildEpoch":1764547200,"ipVersion":6}`.
+ * [buildEpoch] is in seconds; DB-IP builds its monthly release on the first day.
+ */
+@Serializable
+public data class GeoDbMetadata(
+    public val kind: String = "",
+    public val type: String = "",
+    public val buildEpoch: Long = 0,
+    public val ipVersion: Int = 0,
+) {
+    public companion object {
+        /** Returns null for malformed JSON or values of the wrong type. */
+        public fun parseOrNull(json: String): GeoDbMetadata? =
+            try {
+                EngineJson.decodeFromString(serializer(), json)
+            } catch (_: SerializationException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+    }
+}

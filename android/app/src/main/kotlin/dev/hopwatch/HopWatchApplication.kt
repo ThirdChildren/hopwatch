@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
@@ -50,7 +51,11 @@ import dev.hopwatch.feature.snapshot.RepositorySnapshotStore
 import dev.hopwatch.feature.snapshot.SnapshotEnvironment
 import dev.hopwatch.feature.snapshot.SnapshotNotifications
 import dev.hopwatch.feature.snapshot.SnapshotViewModel
+import dev.hopwatch.geo.AndroidGeoAssets
+import dev.hopwatch.geo.GeoDatabases
+import dev.hopwatch.geo.GeoEngine
 import dev.hopwatch.ui.settings.isActive
+import dev.hopwatch.vpn.DnsStatus
 import dev.hopwatch.vpn.VpnNotifications
 import dev.hopwatch.vpn.VpnState
 import dev.hopwatch.vpn.VpnStateHolder
@@ -58,7 +63,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -170,6 +179,37 @@ class AppGraph(
     val engineClient: EngineClient = EngineClient(GomobileEngineBinding, appScope, ingestor)
     val vpnState: VpnStateHolder = VpnStateHolder()
 
+    private val _dnsStatus = MutableStateFlow<DnsStatus?>(null)
+
+    /** Interception and Private DNS of the running VPN (P7b); null while it is off. Set by the service. */
+    val dnsStatus: StateFlow<DnsStatus?> = _dnsStatus.asStateFlow()
+
+    fun setDnsStatus(status: DnsStatus?) {
+        _dnsStatus.value = status
+    }
+
+    /**
+     * GeoIP databases (ADR-043): copied from the assets to
+     * `noBackupFilesDir/geo/` and loaded in the engine's process-wide
+     * registry, at the app start and before every VPN start (finding 22).
+     */
+    val geoDatabases: GeoDatabases =
+        GeoDatabases(
+            assets = AndroidGeoAssets(application.assets),
+            dir = File(application.noBackupFilesDir, "geo"),
+            sourceStamp = ::apkStamp,
+            engine =
+                object : GeoEngine {
+                    override suspend fun load(
+                        kind: String,
+                        path: String,
+                    ): String? = engineClient.loadGeoDb(kind, path)
+
+                    override suspend fun loaded(): GeoDbStatus? = withContext(Dispatchers.IO) { geoStatus() }
+                },
+            scope = appScope,
+        )
+
     /** Flows without geo are completed with LookupGeo when a snapshot is created (finding 22). */
     private val geoLookup: EngineGeoLookup =
         EngineGeoLookup(lookupJson = { engineClient.lookupGeo(it) }, status = { geoStatus() })
@@ -201,6 +241,8 @@ class AppGraph(
     val notifications: VpnNotifications = VpnNotifications(application)
 
     init {
+        // Before anything asks for the engine: the copy takes a moment only after an install or update.
+        geoDatabases.prepareAsync()
         // Sessions left open by a process that died with the VPN on end as `lost`; then
         // the retention runs (on the ingestor's writer), also with the VPN off.
         appScope.launch { ingestor.processStarted() }
@@ -261,8 +303,14 @@ class AppGraph(
             null
         }
 
-    /** Who made the snapshot: no device identifier, no model, no network (card 11). */
-    private fun snapshotMeta(
+    /**
+     * Who made the snapshot: no device identifier, no model, no network
+     * (card 11). `producer.geo` (finding 61): the release months of the
+     * GeoIP databases loaded now, the ones `LookupGeo` used to complete the
+     * flows; absent when none is loaded. The format is frozen: only the
+     * existing field is filled.
+     */
+    private suspend fun snapshotMeta(
         name: String,
         createdTs: Long,
     ): SnapshotMeta =
@@ -270,10 +318,28 @@ class AppGraph(
             name = name,
             createdTs = createdTs,
             os = snapshotOs(isGrapheneOs()),
-            // GeoIP release months arrive with the database loading of P7b.
-            producer = SnapshotProducer(app = appVersionName(), engine = engineVersion().ifEmpty { null }),
+            producer =
+                SnapshotProducer(
+                    app = appVersionName(),
+                    engine = engineVersion().ifEmpty { null },
+                    // A GeoIP failure leaves the field absent, never the snapshot.
+                    geo = geoDatabases.awaitReady(SNAPSHOT_GEO_WAIT_MS)?.snapshotVersions(),
+                ),
             userId = Process.myUid() / Uids.PER_USER_RANGE,
         )
+
+    /** Changes with every install or update of the APK, i.e. whenever the assets may have changed. */
+    private fun apkStamp(): String {
+        val info = packageInfo()
+        val versionCode =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        return "${info.lastUpdateTime}:$versionCode"
+    }
 
     /**
      * The build number only on GrapheneOS, where it is the public release
@@ -316,6 +382,9 @@ class AppGraph(
         const val REQUEST_OPEN_SNAPSHOT = 10
         const val DEBUG_MIN_RECORDING_MS = 2L * 60 * 1000
         const val DEBUG_RECORDING_MINUTES = 5
+
+        /** `producer.geo` of a snapshot (finding 61): a copy after an update takes a few seconds. */
+        const val SNAPSHOT_GEO_WAIT_MS = 30_000L
         val RECORDING_DAYS = listOf(1, 3, 7, 14)
         const val GRAPHENEOS_APPS = "app.grapheneos.apps"
     }
@@ -330,15 +399,15 @@ class AppGraph(
             ""
         }
 
-    private fun appVersionName(): String {
+    private fun appVersionName(): String = packageInfo().versionName.orEmpty()
+
+    private fun packageInfo(): PackageInfo {
         val pm = application.packageManager
-        val info =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(application.packageName, PackageManager.PackageInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(application.packageName, 0)
-            }
-        return info.versionName.orEmpty()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(application.packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(application.packageName, 0)
+        }
     }
 }

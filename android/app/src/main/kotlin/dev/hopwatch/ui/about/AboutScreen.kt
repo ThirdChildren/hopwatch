@@ -29,6 +29,8 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import dev.hopwatch.R
+import dev.hopwatch.ui.home.GeoSummary
+import dev.hopwatch.ui.home.GeoSummaryText
 import dev.hopwatch.ui.theme.HopWatchTheme
 
 /** A credit with optional links (label, URL), all string resources; [titleUrl] makes the title a link. */
@@ -116,6 +118,7 @@ private val sections =
 fun AboutScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    geo: GeoSummary = GeoSummary.Loading,
 ) {
     Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
         Column(
@@ -135,6 +138,7 @@ fun AboutScreen(
                 modifier = Modifier.semantics { heading() },
             )
             sections.forEach { SectionCard(it) }
+            GeoCard(geo)
         }
     }
 }
@@ -152,6 +156,24 @@ private fun SectionCard(section: Section) {
                 modifier = Modifier.semantics { heading() },
             )
             section.credits.forEach { CreditBlock(it) }
+        }
+    }
+}
+
+/** The GeoIP databases of this build, with their release months (P7b, finding 26). */
+@Composable
+private fun GeoCard(geo: GeoSummary) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.home_geo_title),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() },
+            )
+            GeoSummaryText(geo)
         }
     }
 }
@@ -201,6 +223,6 @@ private fun LinkText(
 @Composable
 private fun AboutScreenPreview() {
     HopWatchTheme(dynamicColor = false) {
-        AboutScreen(onBack = {})
+        AboutScreen(onBack = {}, geo = GeoSummary.Ready(countryMonth = "2026-12", asnMonth = "2026-12"))
     }
 }

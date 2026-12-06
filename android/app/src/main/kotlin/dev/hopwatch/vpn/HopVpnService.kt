@@ -17,7 +17,9 @@ import dev.hopwatch.R
 import dev.hopwatch.core.data.apps.PackageEvents
 import dev.hopwatch.core.data.context.ScreenMonitor
 import dev.hopwatch.core.data.context.isUsageAccessGranted
+import dev.hopwatch.core.engine.EngineClient
 import dev.hopwatch.core.engine.EngineConfig
+import dev.hopwatch.core.engine.EngineConfigUpdate
 import dev.hopwatch.core.engine.EngineState
 import dev.hopwatch.core.engine.StartResult
 import dev.hopwatch.core.model.SessionEndReason
@@ -26,6 +28,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -52,6 +56,13 @@ import java.io.PrintWriter
  * - context (docs/plans/M1.md, P8b): while a session runs the service keeps
  *   the screen receiver ([ScreenMonitor], ADR-045) and the package receiver
  *   ([PackageEvents], cache of the app names and versions) registered.
+ * - DNS (docs/plans/M1.md, P7b; ADR-039): with "Intercept DNS" the TUN
+ *   announces the fake DNS ([TunConfig.m1]) and the engine relays the
+ *   queries to the DNS servers of the underlying network, read before
+ *   `establish()` and kept up to date by [NetworkMonitor] (`UpdateConfig`
+ *   before `OnNetworkChanged`, finding 34). The Private DNS state goes to
+ *   the Home ([PrivateDnsState]).
+ * - GeoIP (finding 22): the start waits a few seconds for both databases.
  */
 class HopVpnService : VpnService() {
     private lateinit var graph: AppGraph
@@ -62,8 +73,9 @@ class HopVpnService : VpnService() {
     private val serviceJob = SupervisorJob()
     private val scope = CoroutineScope(serviceJob + Dispatchers.Main.immediate)
 
-    // The session name is shown by the system VPN dialog and settings.
-    private val tunConfig by lazy { TunConfig.m0(session = getString(R.string.app_name)) }
+    // The TUN of the session being started; read by establishTun on Dispatchers.IO.
+    @Volatile
+    private var tunConfig: TunConfig? = null
 
     private val networkAccess =
         NetworkAccess(permissionGranted = {
@@ -82,7 +94,10 @@ class HopVpnService : VpnService() {
         graph = (application as HopWatchApplication).graph
         val connectivity = getSystemService(ConnectivityManager::class.java)
         controller = VpnController(this, connectivity)
-        networkMonitor = NetworkMonitor(connectivity) { graph.engineClient.onNetworkChanged() }
+        networkMonitor =
+            NetworkMonitor(connectivity, EngineUnderlyingTarget(graph.engineClient)) { privateDns ->
+                graph.dnsStatus.value?.let { graph.setDnsStatus(it.copy(privateDns = privateDns)) }
+            }
         screenMonitor = ScreenMonitor(this, graph.screenState)
         val resolver = graph.appResolver
         packageEvents = PackageEvents(this) { resolver.invalidate() }
@@ -128,6 +143,7 @@ class HopVpnService : VpnService() {
         if (!stopping) {
             stopping = true
             networkMonitor.stop()
+            graph.setDnsStatus(null)
             graph.vpnState.set(VpnState.Stopping)
             val client = graph.engineClient
             val state = graph.vpnState
@@ -168,6 +184,8 @@ class HopVpnService : VpnService() {
                 "foregroundApps=${foregroundAppsStatus()} foregroundQueries=${graph.foregroundQueries} " +
                 "appLookups=${graph.appResolver.lookups}",
         )
+        writer.println("geo: ${graph.geoDatabases.status.value}")
+        writer.println("dns: ${graph.dnsStatus.value?.let(::dumpDns) ?: "off"}")
         with(graph.retention) {
             writer.println("retention: runs=$runs errors=$errors lastRunTs=$lastRunTs last=$lastResult")
         }
@@ -209,9 +227,18 @@ class HopVpnService : VpnService() {
     }
 
     private suspend fun runSession() {
-        // ADR-075: the ECH public names of the previous runs; empty after a short timeout or an error.
-        val echFronts = graph.echFronts.load()
-        val config = EngineConfig.forBuild(debuggable = graph.debuggable, mtu = tunConfig.mtu, echFronts = echFronts)
+        val start = prepareStart()
+        val tun = TunConfig.m1(session = getString(R.string.app_name), interceptDns = start.interceptDns)
+        tunConfig = tun
+        val config =
+            EngineConfig.forBuild(
+                debuggable = graph.debuggable,
+                mtu = tun.mtu,
+                echFronts = start.echFronts,
+                // ADR-039: fakeDns if and only if the TUN announces it; the servers of the network in use.
+                fakeDns = tun.fakeDns,
+                dnsServers = start.underlying?.dnsServers.orEmpty(),
+            )
         val result = graph.engineClient.start(config, controller, ::establishTun)
         val runId =
             when (result) {
@@ -243,7 +270,14 @@ class HopVpnService : VpnService() {
         val alwaysOn = isAlwaysOn()
         graph.vpnState.set(VpnState.On(alwaysOn = alwaysOn, lockdown = isLockdownEnabled()))
         graph.notifications.showStatus(showStopAction = !alwaysOn)
-        networkMonitor.start(scope)
+        graph.setDnsStatus(
+            DnsStatus(
+                intercept = start.interceptDns,
+                privateDns = PrivateDnsState.Unknown,
+                settingsUnreadable = start.settingsUnreadable,
+            ),
+        )
+        networkMonitor.start(scope, initial = start.underlying)
 
         val failure =
             graph.engineClient.state
@@ -261,6 +295,69 @@ class HopVpnService : VpnService() {
         }
     }
 
+    /**
+     * What the start needs, read concurrently off the main thread:
+     * - "Intercept DNS" (ADR-039 point 9; off if the settings cannot be read);
+     * - the ECH public names of the previous runs (ADR-075; empty after a
+     *   short timeout or an error);
+     * - the underlying network and its DNS servers, before `establish()`,
+     *   while the default network is still the underlying one;
+     * - both GeoIP databases (finding 22): waited for at most
+     *   [GEO_WAIT_MS], also when always-on starts the VPN at boot, so that
+     *   the first flows get country and ASN together.
+     */
+    private suspend fun prepareStart(): StartInputs =
+        coroutineScope {
+            val geo = async { graph.geoDatabases.awaitReady(GEO_WAIT_MS) }
+            val echFronts = async { graph.echFronts.load() }
+            val underlying = async(Dispatchers.IO) { networkMonitor.current() }
+            val intercept = async { readInterceptDns() }
+            val interceptSetting = intercept.await()
+            val inputs =
+                StartInputs(
+                    interceptDns = interceptSetting ?: false,
+                    settingsUnreadable = interceptSetting == null,
+                    echFronts = echFronts.await(),
+                    underlying = underlying.await(),
+                )
+            if (geo.await() == null) Log.i(TAG, "GeoIP databases not ready before the start")
+            inputs
+        }
+
+    /**
+     * "Intercept DNS", or null if the settings cannot be read: the session
+     * then runs without interception, as in M0, and the Home says so
+     * (privacy review of P7b, L7).
+     */
+    private suspend fun readInterceptDns(): Boolean? =
+        try {
+            graph.settings.load().interceptDns
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "settings unreadable: ${e.javaClass.simpleName}")
+            null
+        }
+
+    private class StartInputs(
+        val interceptDns: Boolean,
+        val settingsUnreadable: Boolean,
+        val echFronts: List<String>,
+        val underlying: Underlying?,
+    )
+
+    /** `UpdateConfig` and `OnNetworkChanged` of the running engine (finding 34: in this order, [applyTo]). */
+    private class EngineUnderlyingTarget(
+        private val client: EngineClient,
+    ) : UnderlyingTarget {
+        override suspend fun setDnsServers(servers: List<String>): Boolean =
+            client.updateConfig(EngineConfigUpdate(dnsServers = servers)).also { accepted ->
+                if (!accepted) Log.w(TAG, "engine refused the DNS servers of the network")
+            }
+
+        override suspend fun onNetworkChanged() = client.onNetworkChanged()
+    }
+
     /** Before `EngineClient.stop()`: the ingestor ends the session with this reason (default `stop`). */
     private fun noteEndReason(reason: SessionEndReason) {
         runId?.let { graph.ingestor.noteEndReason(it, reason) }
@@ -269,8 +366,9 @@ class HopVpnService : VpnService() {
     /** Runs on Dispatchers.IO, inside EngineClient.start. Returns a detached fd, owned by the engine. */
     private fun establishTun(): Int? =
         try {
+            val tun = tunConfig ?: return null
             val builder = Builder()
-            tunConfig.applyTo(BuilderAdapter(builder))
+            tun.applyTo(BuilderAdapter(builder))
             builder.setConfigureIntent(configureIntent())
             builder.establish()?.detachFd()
         } catch (e: IllegalStateException) {
@@ -288,6 +386,7 @@ class HopVpnService : VpnService() {
         if (stopping) return
         stopping = true
         networkMonitor.stop()
+        graph.setDnsStatus(null)
         stopContextMonitors()
         session?.cancel()
         graph.vpnState.set(VpnState.Stopping)
@@ -306,6 +405,18 @@ class HopVpnService : VpnService() {
     private fun stopContextMonitors() {
         screenMonitor.stop()
         packageEvents.stop()
+    }
+
+    /** Interception and Private DNS state, without the resolver's name. */
+    private fun dumpDns(status: DnsStatus): String {
+        val privateDns =
+            when (status.privateDns) {
+                PrivateDnsState.OffOrOpportunistic -> "off_or_opportunistic"
+                is PrivateDnsState.Strict -> "strict"
+                is PrivateDnsState.StrictNotApplied -> "strict_not_applied"
+                PrivateDnsState.Unknown -> "unknown"
+            }
+        return "intercept=${status.intercept} settingsUnreadable=${status.settingsUnreadable} privateDns=$privateDns"
     }
 
     /** `enabled`/`granted` of `appForeground` (ADR-045), for `dumpsys`; a binder call, on the dump thread. */
@@ -424,5 +535,8 @@ class HopVpnService : VpnService() {
         const val EXTRA_FROM_APP = "fromApp"
         private const val TAG = "HopVpnService"
         private const val DUMP_TIMEOUT_MS = 2_000L
+
+        /** Finding 22: how long a start waits for the GeoIP databases (copied once after an install). */
+        private const val GEO_WAIT_MS = 5_000L
     }
 }
