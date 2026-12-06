@@ -100,28 +100,51 @@ interface FlowDao {
 
     /**
      * The open flows (`endTs IS NULL`, index `(endTs, startTs)`), newest
-     * first, with their app: the Live list (P9a). Emitted again after every
-     * flush of the ingestor.
+     * first, with their app: the Live list (P9a), with the optional filters
+     * of P9b (null = no filter, see [LIST_FILTERS]). Emitted again after
+     * every flush of the ingestor.
      */
-    @Query("$LIST_SELECT WHERE f.endTs IS NULL ORDER BY f.startTs DESC, f.id DESC LIMIT :limit")
-    fun observeOpen(limit: Int): Flow<List<FlowListRow>>
+    @Query(LIVE_SQL)
+    fun observeOpen(
+        uid: Int?,
+        cc: String?,
+        proto: Int?,
+        namePattern: String?,
+        limit: Int,
+    ): Flow<List<FlowListRow>>
 
     /**
-     * The History list (P9a): flows started in [fromTs, toTs), newest first,
-     * with their app. Failed attempts (`dial_failed`) only with
-     * [includeFailed] (docs/plans/M1.md §5). Always a time range, so the
-     * `startTs` index bounds the scan.
+     * The History list (P9a, filters of P9b): flows started in
+     * [fromTs, toTs), newest first, with their app. Failed attempts
+     * (`dial_failed`) only with [includeFailed] (docs/plans/M1.md §5). One
+     * query for every combination of filters (null = no filter): the time
+     * range is always there, so the `startTs` index bounds the scan and
+     * gives the order (`EXPLAIN QUERY PLAN` in `ConnectionsQueryPlanTest`).
      */
-    @Query(
-        "$LIST_SELECT WHERE f.startTs >= :fromTs AND f.startTs < :toTs " +
-            "AND (:includeFailed OR f.closeReason IS NOT 'dial_failed') " +
-            "ORDER BY f.startTs DESC, f.id DESC",
-    )
+    @Query(HISTORY_SQL)
     fun pageList(
         fromTs: Long,
         toTs: Long,
         includeFailed: Boolean,
+        uid: Int?,
+        cc: String?,
+        proto: Int?,
+        namePattern: String?,
     ): PagingSource<Int, FlowListRow>
+
+    /** The apps with flows started in [fromTs, toTs), for the app filter (read when its menu opens). */
+    @Query(APPS_BETWEEN_SQL)
+    suspend fun appsBetween(
+        fromTs: Long,
+        toTs: Long,
+    ): List<AppOptionRow>
+
+    /** The countries of the flows started in [fromTs, toTs), for the country filter. */
+    @Query(COUNTRIES_BETWEEN_SQL)
+    suspend fun countriesBetween(
+        fromTs: Long,
+        toTs: Long,
+    ): List<CountryOptionRow>
 
     /** Diagnostic counters of the flows started since [sinceTs] (`dumpsys`, never addresses). */
     @Query(
@@ -161,6 +184,43 @@ private const val LIST_SELECT: String =
         "f.sniOuter, f.echFront, f.cc, f.asOrg, f.startTs, f.endTs, f.bytesUp, f.bytesDown, f.screenOn, " +
         "f.closeReason, a.label AS appLabel, a.packageName AS appPackage " +
         "FROM flows f LEFT JOIN apps a ON a.uid = f.uid"
+
+/**
+ * The optional filters of the lists (P9b); a null parameter disables its
+ * filter. `:namePattern` is a `LIKE` pattern with `\` as the escape
+ * character (built by `FlowListFilter`), matched against every name of the
+ * flow: `domain`, `dnsName`, `sniOuter`, `echFront` (the candidates of the
+ * detail, ADR-075). None of them can use an index (`OR` with a parameter):
+ * the time range does.
+ */
+internal const val LIST_FILTERS: String =
+    "(:uid IS NULL OR f.uid = :uid) " +
+        "AND (:cc IS NULL OR f.cc = :cc) " +
+        "AND (:proto IS NULL OR f.proto = :proto) " +
+        "AND (:namePattern IS NULL OR f.domain LIKE :namePattern ESCAPE '\\' " +
+        "OR f.dnsName LIKE :namePattern ESCAPE '\\' OR f.sniOuter LIKE :namePattern ESCAPE '\\' " +
+        "OR f.echFront LIKE :namePattern ESCAPE '\\')"
+
+private const val LIST_ORDER: String = "ORDER BY f.startTs DESC, f.id DESC"
+
+/** The Live list query (also read by the query plan test). */
+internal const val LIVE_SQL: String =
+    "$LIST_SELECT WHERE f.endTs IS NULL AND $LIST_FILTERS $LIST_ORDER LIMIT :limit"
+
+/** The History list query (also read by the query plan test). */
+internal const val HISTORY_SQL: String =
+    "$LIST_SELECT WHERE f.startTs >= :fromTs AND f.startTs < :toTs " +
+        "AND (:includeFailed OR f.closeReason IS NOT 'dial_failed') AND $LIST_FILTERS $LIST_ORDER"
+
+/** The apps of the flows in a range, for the app filter (also read by the query plan test). */
+internal const val APPS_BETWEEN_SQL: String =
+    "SELECT f.uid AS uid, a.label AS label, COUNT(*) AS flows FROM flows f " +
+        "LEFT JOIN apps a ON a.uid = f.uid WHERE f.startTs >= :fromTs AND f.startTs < :toTs GROUP BY f.uid"
+
+/** The countries of the flows in a range, for the country filter (also read by the query plan test). */
+internal const val COUNTRIES_BETWEEN_SQL: String =
+    "SELECT cc, COUNT(*) AS flows FROM flows WHERE startTs >= :fromTs AND startTs < :toTs " +
+        "AND cc IS NOT NULL GROUP BY cc"
 
 /**
  * One row of the connection lists: the columns a row shows, plus the label
@@ -210,6 +270,19 @@ data class FlowStatsRow(
     val withVersion: Long = 0,
     val sniOuter: Long = 0,
     val dnsName: Long = 0,
+)
+
+/** An app of the app filter: its UID, its label (null without an `apps` row) and its flows in the range. */
+data class AppOptionRow(
+    val uid: Int,
+    val label: String?,
+    val flows: Long,
+)
+
+/** A country of the country filter and its flows in the range. */
+data class CountryOptionRow(
+    val cc: String,
+    val flows: Long,
 )
 
 data class GeoByDestinationRow(

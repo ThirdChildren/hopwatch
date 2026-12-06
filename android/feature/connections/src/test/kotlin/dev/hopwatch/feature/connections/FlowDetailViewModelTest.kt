@@ -16,6 +16,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -31,6 +32,8 @@ class FlowDetailViewModelTest {
     private val dispatcher: TestDispatcher = StandardTestDispatcher()
     private val texts = FakeTexts()
     private val source = FakeSource()
+    private var nowMs = 200_000L
+    private var nowCalls = 0
 
     @Before
     fun setUp() {
@@ -47,7 +50,10 @@ class FlowDetailViewModelTest {
             source = source,
             icons = { null },
             texts = texts,
-            now = { 200_000 },
+            now = {
+                nowCalls++
+                nowMs
+            },
             computeDispatcher = dispatcher,
         )
 
@@ -393,6 +399,57 @@ class FlowDetailViewModelTest {
     )
 
     @Test
+    fun onlyTheNewestDnsQueriesAreShownAndTheDetailSaysSo() =
+        runTest(dispatcher) {
+            val limit = FlowDetailViewModel.DNS_LIMIT
+            source.queries =
+                (0 until limit).map { query(ts = 99_000L - it, via = "fake", upstream = null, latencyMs = null) }
+            val all = detailOf(flow())
+            assertEquals(limit, all.dnsQueries.size)
+            assertFalse(all.dnsTruncated)
+
+            source.queries += query(ts = 1_000, via = "fake", upstream = null, latencyMs = null)
+            val more = detailOf(flow())
+            assertEquals(limit, more.dnsQueries.size)
+            assertTrue(more.dnsTruncated)
+        }
+
+    @Test
+    fun theDurationOfAnOpenFlowTicksWithoutReadingTheDatabaseAgain() =
+        runTest(dispatcher) {
+            source.flow.value = flow(endTs = null, closeReason = null)
+            val vm = viewModel()
+            vm.show(FLOW_ID)
+            vm.uiState.test {
+                assertEquals(FlowDetailUiState.Loading, awaitItem())
+                val first = awaitItem() as FlowDetailUiState.Ready
+                val lookups = source.appLookups.size
+                assertEquals(
+                    texts.string(R.string.connections_duration_minutes_seconds, 1L, 40L),
+                    first.detail.row(R.string.flow_detail_duration),
+                )
+
+                nowMs += 1_000
+                val next = awaitItem() as FlowDetailUiState.Ready
+                assertEquals(
+                    texts.string(R.string.connections_duration_minutes_seconds, 1L, 41L),
+                    next.detail.row(R.string.flow_detail_duration),
+                )
+                assertEquals("only the duration changes", first.detail.title, next.detail.title)
+                assertEquals("nothing read again", lookups, source.appLookups.size)
+
+                source.flow.value = flow(endTs = 160_000)
+                val closed = awaitItem() as FlowDetailUiState.Ready
+                val calls = nowCalls
+                nowMs += 120_000
+                advanceTimeBy(120_000)
+                expectNoEvents()
+                assertEquals("a closed flow has no timer: the clock is not even read", calls, nowCalls)
+                assertEquals("d160000", closed.detail.row(R.string.flow_detail_end))
+            }
+        }
+
+    @Test
     fun loadingThenNotFound() =
         runTest(dispatcher) {
             val vm = viewModel()
@@ -443,7 +500,10 @@ class FlowDetailViewModelTest {
             versionCode: Long,
         ): String? = versions[packageName to versionCode]
 
-        override suspend fun dnsQueriesBefore(flow: Flow): List<DnsQuery> = queries
+        override suspend fun dnsQueriesBefore(
+            flow: Flow,
+            limit: Int,
+        ): List<DnsQuery> = queries.take(limit)
     }
 
     private companion object {

@@ -14,12 +14,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,6 +33,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,9 +59,11 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 
 /**
- * The connections destination: the two lists and, on top of them, the
- * detail of the flow tapped (saved UI state, so it survives rotation). The
- * list states live here, so returning from the detail keeps the position.
+ * The connections destination: filters, the two lists and, on top of them,
+ * the detail of the flow tapped (saved UI state, so it survives rotation).
+ * The list states live here, so returning from the detail, from the other
+ * tab or from the background keeps the position; other filters start from
+ * the top (the list states are keyed by [FiltersUiState.listKey]).
  */
 @Composable
 fun ConnectionsRoute(
@@ -70,17 +74,41 @@ fun ConnectionsRoute(
 ) {
     var detailId by rememberSaveable { mutableStateOf<Long?>(null) }
     val tab by viewModel.tab.collectAsStateWithLifecycle()
-    val liveListState = rememberLazyListState()
-    val historyListState = rememberLazyListState()
+    val filters by viewModel.filters.collectAsStateWithLifecycle()
+    val listTexts by viewModel.listTexts.collectAsStateWithLifecycle()
+    val choices by viewModel.choices.collectAsStateWithLifecycle()
+    val liveListState = rememberSaveable(filters.listKey, saver = LazyListState.Saver) { LazyListState() }
+    val historyListState = rememberSaveable(filters.listKey, saver = LazyListState.Saver) { LazyListState() }
+    val currentHistoryListState by rememberUpdatedState(historyListState)
     val history = viewModel.history.collectAsLazyPagingItems()
 
-    // The history pager runs only while its tab is selected and the app is in
-    // the foreground (Room invalidates it at every flush); the detail on top
-    // keeps it, so the list is still there when the user comes back.
-    LifecycleStartEffect(tab) {
-        viewModel.onHistoryVisible(tab == ConnectionsTab.HISTORY)
-        onStopOrDispose { viewModel.onHistoryVisible(false) }
+    // The history pager runs only while its list is on screen: tab selected,
+    // no detail on top, app in the foreground (Room invalidates it at every
+    // flush, finding 52). Hidden, it remembers where the list was.
+    val openId = detailId
+    LifecycleStartEffect(tab, openId) {
+        viewModel.onHistoryVisible(tab == ConnectionsTab.HISTORY && openId == null)
+        onStopOrDispose {
+            viewModel.onHistoryVisible(false, currentHistoryListState.firstVisibleItemIndex)
+        }
     }
+
+    // One instance for the life of the ViewModel: the filter bar is skipped while only the lists change.
+    val filterActions =
+        remember(viewModel) {
+            FilterActions(
+                onDomainChanged = viewModel::onDomainChanged,
+                onDomainCleared = viewModel::onDomainCleared,
+                onOpenChoices = viewModel::onOpenChoices,
+                onDismissChoices = viewModel::onDismissChoices,
+                onChoice = viewModel::onChoice,
+                onProtoSelected = viewModel::onProtoSelected,
+                onRangeSelected = viewModel::onRangeSelected,
+                onCustomRange = viewModel::onCustomRange,
+                onIncludeFailedChanged = viewModel::onIncludeFailedChanged,
+                onClearFilters = viewModel::onClearFilters,
+            )
+        }
 
     // Set before showing the detail, so it never starts with the previous flow.
     val openFlow: (Long) -> Unit = { id ->
@@ -88,7 +116,6 @@ fun ConnectionsRoute(
         detailId = id
     }
 
-    val openId = detailId
     if (openId != null) {
         BackHandler { detailId = null }
         FlowDetailRoute(
@@ -104,14 +131,33 @@ fun ConnectionsRoute(
             onBack = onBack,
             modifier = modifier,
         ) {
+            FilterBar(
+                state = filters,
+                domain = viewModel.domainText,
+                tab = tab,
+                choices = choices,
+                actions = filterActions,
+            )
             when (tab) {
                 ConnectionsTab.LIVE -> {
-                    val live by viewModel.live.collectAsStateWithLifecycle()
-                    LiveList(state = live, listState = liveListState, onOpen = openFlow)
+                    // Collected in its own composable: a new Live list never recomposes the filter bar.
+                    LiveTab(
+                        viewModel = viewModel,
+                        hint = listTexts.liveHint,
+                        empty = listTexts.liveEmpty,
+                        listState = liveListState,
+                        onOpen = openFlow,
+                    )
                 }
 
                 ConnectionsTab.HISTORY -> {
-                    HistoryList(items = history, listState = historyListState, onOpen = openFlow)
+                    HistoryList(
+                        items = history,
+                        hint = listTexts.historyHint,
+                        empty = listTexts.historyEmpty,
+                        listState = historyListState,
+                        onOpen = openFlow,
+                    )
                 }
             }
         }
@@ -164,22 +210,36 @@ fun ConnectionsScreen(
 }
 
 @Composable
+private fun LiveTab(
+    viewModel: ConnectionsViewModel,
+    hint: String,
+    empty: String,
+    listState: LazyListState,
+    onOpen: (Long) -> Unit,
+) {
+    val live by viewModel.live.collectAsStateWithLifecycle()
+    LiveList(state = live, hint = hint, empty = empty, listState = listState, onOpen = onOpen)
+}
+
+@Composable
 private fun LiveList(
     state: LiveState,
+    hint: String,
+    empty: String,
     listState: LazyListState,
     onOpen: (Long) -> Unit,
 ) {
     when (state) {
         LiveState.Loading -> {
-            Message(R.string.connections_loading)
+            Message(stringResource(R.string.connections_loading))
         }
 
         is LiveState.Ready -> {
             if (state.rows.isEmpty()) {
-                Message(R.string.connections_live_empty)
+                Message(empty)
             } else {
+                Hint(hint)
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    item(key = "hint", contentType = "hint") { Hint(R.string.connections_live_hint) }
                     items(state.rows, key = { it.id }, contentType = { "flow" }) { row ->
                         FlowListItem(row = row, onClick = { onOpen(row.id) })
                         HorizontalDivider()
@@ -190,34 +250,44 @@ private fun LiveList(
     }
 }
 
+/**
+ * The History with placeholders: positions are absolute, so a pager that
+ * restarts where the list was (finding 52) shows the same rows at the same
+ * index; rows not loaded yet are placeholders of about a row's height.
+ */
 @Composable
 private fun HistoryList(
     items: LazyPagingItems<FlowRowModel>,
+    hint: String,
+    empty: String,
     listState: LazyListState,
     onOpen: (Long) -> Unit,
 ) {
     val refresh = items.loadState.refresh
     when {
         items.itemCount == 0 && refresh is LoadState.Loading -> {
-            Message(R.string.connections_loading)
+            Message(stringResource(R.string.connections_loading))
         }
 
         items.itemCount == 0 && refresh is LoadState.Error -> {
-            Message(R.string.connections_history_error)
+            Message(stringResource(R.string.connections_history_error))
         }
 
         items.itemCount == 0 -> {
-            Message(R.string.connections_history_empty)
+            Message(empty)
         }
 
         else -> {
+            Hint(hint)
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                item(key = "hint", contentType = "hint") { Hint(R.string.connections_history_hint) }
                 items(count = items.itemCount, key = items.itemKey { it.id }, contentType = { "flow" }) { index ->
-                    items[index]?.let { row ->
+                    val row = items[index]
+                    if (row != null) {
                         FlowListItem(row = row, onClick = { onOpen(row.id) })
-                        HorizontalDivider()
+                    } else {
+                        PlaceholderRow()
                     }
+                    HorizontalDivider()
                 }
             }
         }
@@ -225,22 +295,32 @@ private fun HistoryList(
 }
 
 @Composable
-private fun Message(
-    @StringRes text: Int,
-) {
+private fun PlaceholderRow() {
+    val description = stringResource(R.string.connections_row_loading)
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .height(PLACEHOLDER_HEIGHT)
+                .semantics { contentDescription = description },
+    )
+}
+
+private val PLACEHOLDER_HEIGHT = 96.dp
+
+@Composable
+private fun Message(text: String) {
     Text(
-        text = stringResource(text),
+        text = text,
         style = MaterialTheme.typography.bodyLarge,
         modifier = Modifier.padding(16.dp),
     )
 }
 
 @Composable
-private fun Hint(
-    @StringRes text: Int,
-) {
+private fun Hint(text: String) {
     Text(
-        text = stringResource(text),
+        text = text,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

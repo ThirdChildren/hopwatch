@@ -8,10 +8,45 @@
     <string name="connections_tab_live">Live</string>
     <string name="connections_tab_history">History</string>
     <string name="connections_live_hint">Connections open now, newest first.</string>
-    <string name="connections_history_hint">Last 24 hours, newest first. Failed connection attempts are hidden.</string>
+    <string name="connections_live_hint_filtered">Connections open now that match the filters, newest first.</string>
+    <string name="connections_history_hint">%1$s, newest first. Failed connection attempts are hidden.</string>
+    <string name="connections_history_hint_failed">%1$s, newest first, failed connection attempts included.</string>
+    <string name="connections_history_hint_filtered">%1$s, only the connections that match the filters. Failed connection attempts are hidden.</string>
+    <string name="connections_history_hint_filtered_failed">%1$s, only the connections that match the filters, failed connection attempts included.</string>
     <string name="connections_loading">Loading…</string>
     <string name="connections_live_empty">No open connections. Connections show up here while the HopWatch VPN is on.</string>
-    <string name="connections_history_empty">No connections in the last 24 hours.</string>
+    <string name="connections_live_empty_filtered">No open connection matches the filters.</string>
+    <string name="connections_history_empty">No connections in the chosen period (%1$s).</string>
+    <string name="connections_history_empty_filtered">No connection matches the filters in the chosen period (%1$s).</string>
+    <string name="connections_row_loading">Loading the connection</string>
+
+    <!-- Filters -->
+    <string name="connections_filter_name">Search a name</string>
+    <string name="connections_filter_name_hint">Domain or part of the name</string>
+    <string name="connections_filter_name_clear">Clear the search</string>
+    <string name="connections_filter_app">App</string>
+    <string name="connections_filter_app_all">All apps</string>
+    <string name="connections_filter_country">Country</string>
+    <string name="connections_filter_country_all">All countries</string>
+    <string name="connections_filter_country_choice">%1$s (%2$s)</string>
+    <string name="connections_filter_proto">Protocol</string>
+    <string name="connections_filter_proto_all">All protocols</string>
+    <string name="connections_filter_failed">Show failed attempts</string>
+    <string name="connections_filter_clear">Clear filters</string>
+    <string name="connections_filter_no_choices">No connections in the chosen period.</string>
+    <string name="connections_filter_selected">Active filter: %1$s</string>
+    <plurals name="connections_filter_flows">
+        <item quantity="one">%1$s connection</item>
+        <item quantity="other">%1$s connections</item>
+    </plurals>
+    <string name="connections_range_hour">Last hour</string>
+    <string name="connections_range_day">Last 24 hours</string>
+    <string name="connections_range_week">Last 7 days</string>
+    <string name="connections_range_custom">From %1$s to %2$s</string>
+    <string name="connections_range_pick">Choose days…</string>
+    <string name="connections_range_dialog_title">Days to show</string>
+    <string name="connections_range_dialog_ok">OK</string>
+    <string name="connections_range_dialog_cancel">Cancel</string>
     <string name="connections_history_error">The connection history could not be read.</string>
     <string name="connections_unknown_app">Unknown app</string>
     <string name="connections_uid_app">UID %1$d</string>
@@ -40,6 +75,10 @@
     <string name="flow_detail_section_dns">Related DNS queries</string>
     <string name="flow_detail_dns_hint">DNS answers that contained this address in the 30 seconds before the connection opened.</string>
     <string name="flow_detail_dns_empty">No DNS answer with this address in the 30 seconds before the connection opened.</string>
+    <plurals name="flow_detail_dns_truncated">
+        <item quantity="one">There are more: only the newest one is shown.</item>
+        <item quantity="other">There are more: only the newest %1$d are shown.</item>
+    </plurals>
     <string name="flow_detail_no_name">No name: HopWatch only knows the IP address.</string>
     <string name="flow_detail_candidates">The names do not match: HopWatch shows all of them, each with its source.</string>
     <string name="flow_detail_unknown_app_text">Android did not tell which app opened this connection.</string>

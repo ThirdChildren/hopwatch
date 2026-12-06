@@ -153,6 +153,43 @@ internal object Durations {
         texts: ConnectionsTexts,
     ): String = format(ms, texts, withSeconds = true)
 
+    /**
+     * A value that changes exactly when the text of [row] changes for the
+     * duration [ms]: an open flow's row is formatted again only then.
+     */
+    fun rowKey(ms: Long): Long {
+        val s = ms.coerceAtLeast(0) / 1000
+        return when {
+            s < MINUTE -> s
+            s < DAY -> MINUTE + s / MINUTE
+            else -> MINUTE + DAY / MINUTE + s / HOUR
+        }
+    }
+
+    /** Milliseconds until the row text of an open flow [ms] old changes (next second, minute or hour). */
+    fun rowNextChangeMs(ms: Long): Long {
+        val d = ms.coerceAtLeast(0)
+        val unit =
+            when {
+                d < MINUTE * 1000 -> 1000L
+                d < DAY * 1000 -> MINUTE * 1000
+                else -> HOUR * 1000
+            }
+        return unit - d % unit
+    }
+
+    /** The detail of an open flow shows seconds below one hour: when its text changes. */
+    fun detailNextChangeMs(ms: Long): Long {
+        val d = ms.coerceAtLeast(0)
+        val unit =
+            when {
+                d < HOUR * 1000 -> 1000L
+                d < DAY * 1000 -> MINUTE * 1000
+                else -> HOUR * 1000
+            }
+        return unit - d % unit
+    }
+
     private fun format(
         ms: Long,
         texts: ConnectionsTexts,
@@ -255,14 +292,20 @@ class FlowRowMapper(
                 ).joinToString(texts.string(R.string.connections_separator)),
             traffic = texts.string(R.string.connections_traffic, up, down),
             trafficDescription = texts.string(R.string.connections_traffic_description, up, down),
-            time =
-                texts.string(
-                    R.string.connections_row_time,
-                    texts.time(row.startTs),
-                    Durations.row((row.endTs ?: now) - row.startTs, texts),
-                ),
+            time = timeText(row, now),
             screenOff = !row.screenOn,
             failed = row.closeReason == CloseReason.DIAL_FAILED.wire,
         )
     }
+
+    /** Start time and duration of [row] at [now] ("14:03:12 · 2 min"). */
+    fun timeText(
+        row: FlowListRow,
+        now: Long,
+    ): String =
+        texts.string(
+            R.string.connections_row_time,
+            texts.time(row.startTs),
+            Durations.row(durationOf(row, now), texts),
+        )
 }

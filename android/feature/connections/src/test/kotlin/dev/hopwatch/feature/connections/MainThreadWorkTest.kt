@@ -2,6 +2,7 @@
 package dev.hopwatch.feature.connections
 
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.lifecycle.SavedStateHandle
 import androidx.paging.testing.asPagingSourceFactory
 import androidx.paging.testing.asSnapshot
 import app.cash.turbine.test
@@ -25,6 +26,8 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -83,20 +86,21 @@ class MainThreadWorkTest {
     }
 
     @Test
-    fun liveRowsAreBuiltOffMainAndAnUnchangedTickNeverReachesMain() =
+    fun liveRowsAreBuiltOffMainAndAnUnchangedFlushNeverReachesMain() =
         runTest(compute) {
             val open = MutableSharedFlow<List<FlowListRow>>(replay = 1)
-            val ticks = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
-            var now = 120_000L
             open.emit(listOf(listRow(1)))
             val vm =
                 ConnectionsViewModel(
                     openFlows = { open },
                     historySource = { error("History is not shown") },
+                    appChoices = { _, _ -> emptyList() },
+                    countryChoices = { _, _ -> emptyList() },
                     icons = icons,
                     texts = FakeTexts(),
-                    now = { now },
-                    ticks = ticks,
+                    savedState = SavedStateHandle(),
+                    now = { 120_000 + scheduler.currentTime },
+                    clock = { scheduler.currentTime },
                     computeDispatcher = compute,
                 )
 
@@ -106,15 +110,17 @@ class MainThreadWorkTest {
                 assertEquals(listOf<ContinuationInterceptor>(compute), iconContexts.distinct())
 
                 val before = main.dispatched
-                now = 125_000 // same minute: nothing visible changes
-                ticks.emit(Unit)
+                open.emit(listOf(listRow(1))) // a flush that did not change this flow
+                advanceTimeBy(5_000) // same minute: nothing visible changes
                 runCurrent()
                 expectNoEvents()
                 assertEquals("an unchanged list must not wake the main thread", before, main.dispatched)
             }
             runCurrent()
             assertEquals("Live not collected: Room no longer observed", 0, open.subscriptionCount.value)
-            assertEquals("Live not collected: no ticks", 0, ticks.subscriptionCount.value)
+            val idle = scheduler.currentTime
+            advanceUntilIdle()
+            assertEquals("Live not collected: no timer left", idle, scheduler.currentTime)
         }
 
     @Test
@@ -124,10 +130,12 @@ class MainThreadWorkTest {
                 ConnectionsViewModel(
                     openFlows = { emptyFlow() },
                     historySource = { listOf(listRow(1), listRow(2)).asPagingSourceFactory()() },
+                    appChoices = { _, _ -> emptyList() },
+                    countryChoices = { _, _ -> emptyList() },
                     icons = icons,
                     texts = FakeTexts(),
+                    savedState = SavedStateHandle(),
                     now = { 0 },
-                    ticks = emptyFlow(),
                     computeDispatcher = compute,
                 )
             vm.onHistoryVisible(true)
@@ -181,7 +189,10 @@ class MainThreadWorkTest {
             versionCode: Long,
         ): String? = null
 
-        override suspend fun dnsQueriesBefore(flow: Flow): List<DnsQuery> = emptyList()
+        override suspend fun dnsQueriesBefore(
+            flow: Flow,
+            limit: Int,
+        ): List<DnsQuery> = emptyList()
     }
 
     private companion object {

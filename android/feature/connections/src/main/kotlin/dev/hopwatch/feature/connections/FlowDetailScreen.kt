@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -119,6 +120,17 @@ private fun Detail(detail: FlowDetailModel) {
         Text(text = stringResource(R.string.flow_detail_dns_hint), style = MaterialTheme.typography.bodySmall)
         if (detail.dnsQueries.isEmpty()) {
             Text(text = stringResource(R.string.flow_detail_dns_empty), style = MaterialTheme.typography.bodyMedium)
+        }
+        if (detail.dnsTruncated) {
+            Text(
+                text =
+                    pluralStringResource(
+                        R.plurals.flow_detail_dns_truncated,
+                        detail.dnsQueries.size,
+                        detail.dnsQueries.size,
+                    ),
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         detail.dnsQueries.forEach { query ->
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

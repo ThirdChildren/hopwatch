@@ -21,6 +21,7 @@ import dev.hopwatch.core.model.Uids
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,9 +30,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import dev.hopwatch.core.model.Flow as FlowModel
 
 /** What the detail reads; [FlowRepository] in the app, a fake in the tests. */
@@ -47,7 +48,11 @@ interface FlowDetailSource {
         versionCode: Long,
     ): String?
 
-    suspend fun dnsQueriesBefore(flow: FlowModel): List<DnsQuery>
+    /** The DNS answers that may have named [flow], newest first, at most [limit]. */
+    suspend fun dnsQueriesBefore(
+        flow: FlowModel,
+        limit: Int,
+    ): List<DnsQuery>
 }
 
 sealed interface FlowDetailUiState {
@@ -81,6 +86,8 @@ data class FlowDetailModel(
     val ech: Boolean,
     val sections: List<DetailSection>,
     val dnsQueries: List<DnsQueryModel>,
+    /** More answers than [dnsQueries] matched: the detail says only the newest are shown (finding 55). */
+    val dnsTruncated: Boolean = false,
 )
 
 data class NameCandidateModel(
@@ -111,7 +118,9 @@ data class DnsQueryModel(
  * (source port included), the app, the session and the DNS answers that
  * contained the destination in the 30 s before the flow opened. The flow is
  * observed, so an open flow's counters follow the flushes while the screen is
- * visible; the rest is read again with it (a few indexed queries).
+ * visible; the rest is read again with it (a few indexed queries). The
+ * duration of an open flow follows the clock at the precision shown
+ * (finding 55): only that row changes, nothing is read again.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class FlowDetailViewModel(
@@ -131,9 +140,18 @@ class FlowDetailViewModel(
                 } else {
                     source
                         .observeFlow(id)
-                        .mapLatest { flow ->
-                            flow?.let { FlowDetailUiState.Ready(build(it)) }
-                                ?: FlowDetailUiState.NotFound
+                        .transformLatest { flow ->
+                            if (flow == null) {
+                                emit(FlowDetailUiState.NotFound)
+                                return@transformLatest
+                            }
+                            val detail = build(flow)
+                            emit(FlowDetailUiState.Ready(detail))
+                            // An open flow: its duration grows until the next flush brings a new row.
+                            while (flow.endTs == null) {
+                                delay(Durations.detailNextChangeMs(now() - flow.startTs).coerceIn(1, MAX_TICK_MS))
+                                emit(FlowDetailUiState.Ready(detail.withDuration(duration(flow))))
+                            }
                         }.onStart { emit(FlowDetailUiState.Loading) }
                 }
             }.distinctUntilChanged()
@@ -155,6 +173,7 @@ class FlowDetailViewModel(
         val label = appLabel(flow.uid, app?.label, texts)
         val naming = FlowNaming.rowName(flow.domain, flow.domainSource, flow.dnsName, flow.echFront)
         val candidates = FlowNaming.candidates(flow)
+        val dns = source.dnsQueriesBefore(flow, DNS_LIMIT + 1)
         return FlowDetailModel(
             title =
                 naming.name ?: when (naming.kind) {
@@ -178,9 +197,29 @@ class FlowDetailViewModel(
                     contextSection(flow),
                     sessionSection(flow, source.session(flow.sessionId)),
                 ),
-            dnsQueries = source.dnsQueriesBefore(flow).map { dnsModel(it, flow.startTs) },
+            dnsQueries = dns.take(DNS_LIMIT).map { dnsModel(it, flow.startTs) },
+            dnsTruncated = dns.size > DNS_LIMIT,
         )
     }
+
+    private fun duration(flow: FlowModel): String = Durations.detail((flow.endTs ?: now()) - flow.startTs, texts)
+
+    private fun FlowDetailModel.withDuration(text: String): FlowDetailModel =
+        copy(
+            sections =
+                sections.map { section ->
+                    if (section.rows.none { it.label == R.string.flow_detail_duration }) {
+                        section
+                    } else {
+                        section.copy(
+                            rows =
+                                section.rows.map { row ->
+                                    if (row.label == R.string.flow_detail_duration) row.copy(value = text) else row
+                                },
+                        )
+                    }
+                },
+        )
 
     private fun candidateModel(candidate: NameCandidate): NameCandidateModel =
         when (candidate.source) {
@@ -281,7 +320,7 @@ class FlowDetailViewModel(
                     R.string.flow_detail_end,
                     flow.endTs?.let(texts::dateTime) ?: texts.string(R.string.flow_detail_value_open),
                 ),
-                DetailRow(R.string.flow_detail_duration, Durations.detail((flow.endTs ?: now()) - flow.startTs, texts)),
+                DetailRow(R.string.flow_detail_duration, duration(flow)),
                 DetailRow(R.string.flow_detail_bytes_up, bytes(flow.bytesUp)),
                 DetailRow(R.string.flow_detail_bytes_down, bytes(flow.bytesDown)),
             ),
@@ -432,6 +471,12 @@ class FlowDetailViewModel(
         private const val RCODE_NXDOMAIN = 3
         private val SCREEN_OFF = R.string.flow_detail_value_screen_off
 
+        /** DNS answers shown in the detail (the newest). */
+        const val DNS_LIMIT: Int = 20
+
+        /** Longest wait of the duration of an open flow (a wall clock that jumps). */
+        private const val MAX_TICK_MS = 60_000L
+
         // Manual wiring (ADR-049).
         fun factory(
             repository: FlowRepository,
@@ -440,6 +485,7 @@ class FlowDetailViewModel(
             viewModelFactory {
                 initializer {
                     val app = checkNotNull(this[APPLICATION_KEY])
+                    icons.watchPackages(app)
                     FlowDetailViewModel(
                         source = RepositoryDetailSource(repository),
                         icons = icons::get,
@@ -464,5 +510,8 @@ private class RepositoryDetailSource(
         versionCode: Long,
     ): String? = repository.versionName(packageName, versionCode)
 
-    override suspend fun dnsQueriesBefore(flow: FlowModel): List<DnsQuery> = repository.dnsQueriesBefore(flow)
+    override suspend fun dnsQueriesBefore(
+        flow: FlowModel,
+        limit: Int,
+    ): List<DnsQuery> = repository.dnsQueriesBefore(flow, limit)
 }

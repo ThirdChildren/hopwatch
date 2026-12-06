@@ -9,10 +9,46 @@
     <string name="connections_tab_live">Live</string>
     <string name="connections_tab_history">Storico</string>
     <string name="connections_live_hint">Connessioni aperte adesso, dalla più recente.</string>
-    <string name="connections_history_hint">Ultime 24 ore, dalla più recente. I tentativi di connessione falliti sono nascosti.</string>
+    <string name="connections_live_hint_filtered">Connessioni aperte adesso che corrispondono ai filtri, dalla più recente.</string>
+    <!-- %1$s: the range, e.g. "Ultime 24 ore" -->
+    <string name="connections_history_hint">%1$s, dalla più recente. I tentativi di connessione falliti sono nascosti.</string>
+    <string name="connections_history_hint_failed">%1$s, dalla più recente, compresi i tentativi di connessione falliti.</string>
+    <string name="connections_history_hint_filtered">%1$s, solo le connessioni che corrispondono ai filtri. I tentativi di connessione falliti sono nascosti.</string>
+    <string name="connections_history_hint_filtered_failed">%1$s, solo le connessioni che corrispondono ai filtri, compresi i tentativi di connessione falliti.</string>
     <string name="connections_loading">Caricamento…</string>
     <string name="connections_live_empty">Nessuna connessione aperta. Le connessioni compaiono qui mentre la VPN di HopWatch è attiva.</string>
-    <string name="connections_history_empty">Nessuna connessione nelle ultime 24 ore.</string>
+    <string name="connections_live_empty_filtered">Nessuna connessione aperta corrisponde ai filtri.</string>
+    <string name="connections_history_empty">Nessuna connessione nel periodo scelto (%1$s).</string>
+    <string name="connections_history_empty_filtered">Nessuna connessione corrisponde ai filtri nel periodo scelto (%1$s).</string>
+    <string name="connections_row_loading">Caricamento della connessione</string>
+
+    <!-- Filters (docs/plans/M1.md §P9b) -->
+    <string name="connections_filter_name">Cerca un nome</string>
+    <string name="connections_filter_name_hint">Dominio o parte del nome</string>
+    <string name="connections_filter_name_clear">Cancella la ricerca</string>
+    <string name="connections_filter_app">App</string>
+    <string name="connections_filter_app_all">Tutte le app</string>
+    <string name="connections_filter_country">Paese</string>
+    <string name="connections_filter_country_all">Tutti i paesi</string>
+    <string name="connections_filter_country_choice">%1$s (%2$s)</string>
+    <string name="connections_filter_proto">Protocollo</string>
+    <string name="connections_filter_proto_all">Tutti i protocolli</string>
+    <string name="connections_filter_failed">Mostra tentativi falliti</string>
+    <string name="connections_filter_clear">Azzera filtri</string>
+    <string name="connections_filter_no_choices">Nessuna connessione nel periodo scelto.</string>
+    <string name="connections_filter_selected">Filtro attivo: %1$s</string>
+    <plurals name="connections_filter_flows">
+        <item quantity="one">%1$s connessione</item>
+        <item quantity="other">%1$s connessioni</item>
+    </plurals>
+    <string name="connections_range_hour">Ultima ora</string>
+    <string name="connections_range_day">Ultime 24 ore</string>
+    <string name="connections_range_week">Ultimi 7 giorni</string>
+    <string name="connections_range_custom">Dal %1$s al %2$s</string>
+    <string name="connections_range_pick">Scegli i giorni…</string>
+    <string name="connections_range_dialog_title">Giorni da mostrare</string>
+    <string name="connections_range_dialog_ok">OK</string>
+    <string name="connections_range_dialog_cancel">Annulla</string>
     <string name="connections_history_error">Impossibile leggere lo storico delle connessioni.</string>
     <string name="connections_unknown_app">App sconosciuta</string>
     <string name="connections_uid_app">UID %1$d</string>
@@ -47,6 +83,10 @@
     <string name="flow_detail_section_dns">Query DNS correlate</string>
     <string name="flow_detail_dns_hint">Risposte DNS che contenevano questo indirizzo nei 30 secondi prima dell\'apertura.</string>
     <string name="flow_detail_dns_empty">Nessuna risposta DNS con questo indirizzo nei 30 secondi prima dell\'apertura.</string>
+    <plurals name="flow_detail_dns_truncated">
+        <item quantity="one">Ce ne sono altre: è mostrata solo la più recente.</item>
+        <item quantity="other">Ce ne sono altre: sono mostrate solo le %1$d più recenti.</item>
+    </plurals>
     <string name="flow_detail_no_name">Nessun nome: HopWatch conosce solo l\'indirizzo IP.</string>
     <string name="flow_detail_candidates">I nomi non coincidono: HopWatch li mostra tutti, ciascuno con la sua sorgente.</string>
     <string name="flow_detail_unknown_app_text">Android non ha indicato quale app ha aperto questa connessione.</string>

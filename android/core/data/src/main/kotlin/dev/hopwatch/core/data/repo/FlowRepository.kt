@@ -4,6 +4,8 @@ package dev.hopwatch.core.data.repo
 import androidx.paging.PagingSource
 import dev.hopwatch.core.data.db.AnswersJson
 import dev.hopwatch.core.data.db.HopDatabase
+import dev.hopwatch.core.data.db.dao.AppOptionRow
+import dev.hopwatch.core.data.db.dao.CountryOptionRow
 import dev.hopwatch.core.data.db.dao.DnsStatsRow
 import dev.hopwatch.core.data.db.dao.FlowListRow
 import dev.hopwatch.core.data.db.dao.FlowStatsRow
@@ -37,15 +39,44 @@ class FlowRepository(
 
     suspend fun flow(id: Long): Flow? = db.flowDao().get(id)?.toModel()
 
-    /** The open flows with their app, newest first, at most [limit]; emitted again after every flush. */
-    fun openFlows(limit: Int = LIVE_LIMIT): Stream<List<FlowListRow>> = db.flowDao().observeOpen(limit)
+    /** The open flows with their app matching [filter], newest first, at most [limit]; emitted again after every flush. */
+    fun openFlows(
+        filter: FlowListFilter = FlowListFilter.NONE,
+        limit: Int = LIVE_LIMIT,
+    ): Stream<List<FlowListRow>> =
+        db.flowDao().observeOpen(filter.uid, filter.countryCode, filter.proto, filter.namePattern(), limit)
 
-    /** Flows started in [fromTs, toTs) with their app, newest first; failed attempts only with [includeFailed]. */
+    /**
+     * Flows started in [fromTs, toTs) with their app matching [filter],
+     * newest first; failed attempts only with [includeFailed].
+     */
     fun flowList(
         fromTs: Long,
         toTs: Long,
         includeFailed: Boolean = false,
-    ): PagingSource<Int, FlowListRow> = db.flowDao().pageList(fromTs, toTs, includeFailed)
+        filter: FlowListFilter = FlowListFilter.NONE,
+    ): PagingSource<Int, FlowListRow> =
+        db.flowDao().pageList(
+            fromTs = fromTs,
+            toTs = toTs,
+            includeFailed = includeFailed,
+            uid = filter.uid,
+            cc = filter.countryCode,
+            proto = filter.proto,
+            namePattern = filter.namePattern(),
+        )
+
+    /** The apps with flows started in [fromTs, toTs) (choices of the app filter). */
+    suspend fun appsBetween(
+        fromTs: Long,
+        toTs: Long,
+    ): List<AppOptionRow> = db.flowDao().appsBetween(fromTs, toTs)
+
+    /** The countries of the flows started in [fromTs, toTs) (choices of the country filter). */
+    suspend fun countriesBetween(
+        fromTs: Long,
+        toTs: Long,
+    ): List<CountryOptionRow> = db.flowDao().countriesBetween(fromTs, toTs)
 
     /** One flow, again after every change (null once deleted by the retention). */
     fun observeFlow(id: Long): Stream<Flow?> =
@@ -147,6 +178,39 @@ class FlowRepository(
         /** Same tolerance as the ingestor's correlation for a flow stamped before the answer. */
         const val DNS_SLACK_MS: Long = 1_000
         private const val DNS_LIMIT = 20
+    }
+}
+
+/**
+ * The optional filters of the connection lists (P9b); null = no filter.
+ * [nameContains] is a substring of any name of the flow (`domain`,
+ * `dnsName`, `sniOuter`, `echFront`), case-insensitive for ASCII like
+ * SQLite's `LIKE`; blank = no filter.
+ */
+data class FlowListFilter(
+    val uid: Int? = null,
+    val countryCode: String? = null,
+    val proto: Int? = null,
+    val nameContains: String? = null,
+) {
+    /** The `LIKE` pattern of [nameContains] with `%`, `_` and the escape escaped; null without a name filter. */
+    fun namePattern(): String? {
+        val text = nameContains?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return buildString(text.length + 2) {
+            append('%')
+            for (c in text) {
+                if (c == '%' || c == '_' || c == LIKE_ESCAPE) append(LIKE_ESCAPE)
+                append(c)
+            }
+            append('%')
+        }
+    }
+
+    companion object {
+        val NONE: FlowListFilter = FlowListFilter()
+
+        /** The escape character of the name pattern (`ESCAPE` clause of `FlowDao`). */
+        const val LIKE_ESCAPE: Char = '\\'
     }
 }
 

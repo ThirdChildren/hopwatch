@@ -12,6 +12,7 @@ import dev.hopwatch.core.data.db.entities.AppVersionEntity
 import dev.hopwatch.core.data.db.entities.DnsQueryEntity
 import dev.hopwatch.core.data.db.entities.FlowEntity
 import dev.hopwatch.core.data.db.entities.SessionEntity
+import dev.hopwatch.core.data.repo.FlowListFilter
 import dev.hopwatch.core.data.repo.FlowRepository
 import dev.hopwatch.core.data.repo.toModel
 import kotlinx.coroutines.flow.first
@@ -19,6 +20,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Queries of the connection lists and of the flow detail (P9a). */
@@ -37,15 +39,26 @@ class ConnectionsQueriesTest {
         endTs: Long? = null,
         closeReason: String? = null,
         dstIp: String = "192.0.2.1",
+        proto: Int = 6,
+        cc: String? = null,
+        domain: String? = null,
+        dnsName: String? = null,
+        sniOuter: String? = null,
+        echFront: String? = null,
     ) = FlowEntity(
         id = id,
         sessionId = 1,
         uid = uid,
-        proto = 6,
+        proto = proto,
         srcPort = 40_000,
         dstIp = dstIp,
         dstPort = 443,
-        domainSrc = "none",
+        domain = domain,
+        domainSrc = if (domain == null) "none" else "sni",
+        dnsName = dnsName,
+        sniOuter = sniOuter,
+        echFront = echFront,
+        cc = cc,
         startTs = startTs,
         endTs = endTs,
         screenOn = true,
@@ -152,6 +165,127 @@ class ConnectionsQueriesTest {
                 page(repository.flowList(1_000, 9_000, includeFailed = true)).map { it.id },
             )
             assertEquals("Example", page(repository.flowList(1_000, 9_000)).first().appLabel)
+        }
+
+    /** Flows 1..6 for the filter tests (P9b), all in [1_000, 9_000), the open ones also in the Live. */
+    private suspend fun filterFixture() {
+        db.appDao().insertIgnore(listOf(app()))
+        flows.insertAll(
+            listOf(
+                flow(1, startTs = 1_000, cc = "US", domain = "api.example.org"),
+                flow(2, startTs = 2_000, uid = OTHER_UID, proto = 17, cc = "IT", dnsName = "Media.EXAMPLE.net"),
+                flow(3, startTs = 3_000, cc = "US", proto = 17, sniOuter = "cover.example.com"),
+                flow(4, startTs = 4_000, uid = OTHER_UID, echFront = "front.cdn.test"),
+                flow(5, startTs = 5_000, cc = "IT", domain = "100%_sure\\ok.test"),
+                flow(6, startTs = 6_000, cc = "US", domain = "100xxsureok.test"),
+            ),
+        )
+    }
+
+    private suspend fun ids(filter: FlowListFilter): Pair<List<Long>, List<Long>> =
+        repository.openFlows(filter).first().map { it.id } to
+            page(repository.flowList(1_000, 9_000, filter = filter)).map { it.id }
+
+    private fun assertBoth(
+        expected: List<Long>,
+        actual: Pair<List<Long>, List<Long>>,
+        message: String,
+    ) {
+        assertEquals("live: $message", expected, actual.first)
+        assertEquals("history: $message", expected, actual.second)
+    }
+
+    @Test
+    fun eachFilterNarrowsLiveAndHistoryAlike() =
+        runTest {
+            filterFixture()
+
+            assertBoth(listOf(6L, 5L, 4L, 3L, 2L, 1L), ids(FlowListFilter.NONE), "no filter")
+            assertBoth(listOf(6L, 5L, 3L, 1L), ids(FlowListFilter(uid = APP_UID)), "app")
+            assertBoth(listOf(6L, 3L, 1L), ids(FlowListFilter(countryCode = "US")), "country")
+            assertBoth(listOf(3L, 2L), ids(FlowListFilter(proto = 17)), "protocol")
+            assertBoth(
+                listOf(3L),
+                ids(FlowListFilter(uid = APP_UID, countryCode = "US", proto = 17)),
+                "filters add up",
+            )
+            assertBoth(emptyList(), ids(FlowListFilter(uid = OTHER_UID, countryCode = "US")), "no match")
+        }
+
+    @Test
+    fun theNameFilterLooksAtEveryNameOfTheFlow() =
+        runTest {
+            filterFixture()
+
+            assertBoth(listOf(1L), ids(FlowListFilter(nameContains = "api.")), "domain")
+            assertBoth(listOf(2L), ids(FlowListFilter(nameContains = "media.example")), "dnsName, ASCII case ignored")
+            assertBoth(listOf(3L), ids(FlowListFilter(nameContains = "cover")), "outer SNI of ECH")
+            assertBoth(listOf(4L), ids(FlowListFilter(nameContains = "front.cdn")), "ECH front")
+            assertBoth(listOf(3L, 2L, 1L), ids(FlowListFilter(nameContains = "  example ")), "trimmed")
+            assertBoth(listOf(6L, 5L, 4L, 3L, 2L, 1L), ids(FlowListFilter(nameContains = "   ")), "blank = none")
+        }
+
+    @Test
+    fun wildcardsInTheNameAreLiteral() =
+        runTest {
+            filterFixture()
+
+            assertBoth(listOf(5L), ids(FlowListFilter(nameContains = "100%_sure")), "% and _ are not wildcards")
+            assertBoth(listOf(5L), ids(FlowListFilter(nameContains = "sure\\ok")), "the escape is escaped")
+            assertBoth(listOf(5L), ids(FlowListFilter(nameContains = "%")), "a lone % matches only a %")
+            assertBoth(emptyList(), ids(FlowListFilter(nameContains = "_sure\\x")), "no partial escape")
+            assertEquals("%a\\%b\\_c\\\\d%", FlowListFilter(nameContains = "a%b_c\\d").namePattern())
+        }
+
+    @Test
+    fun historyFiltersRespectTheRangeAndTheFailedSwitch() =
+        runTest {
+            filterFixture()
+            flows.insertAll(
+                listOf(
+                    flow(7, startTs = 7_000, endTs = 7_000, closeReason = "dial_failed", cc = "US"),
+                    flow(8, startTs = 9_000, cc = "US"),
+                ),
+            )
+            val us = FlowListFilter(countryCode = "US")
+
+            assertEquals(listOf(6L, 3L, 1L), page(repository.flowList(1_000, 9_000, filter = us)).map { it.id })
+            assertEquals(
+                listOf(7L, 6L, 3L, 1L),
+                page(repository.flowList(1_000, 9_000, includeFailed = true, filter = us)).map { it.id },
+            )
+            assertEquals(listOf(3L), page(repository.flowList(2_000, 6_000, filter = us)).map { it.id })
+        }
+
+    @Test
+    fun choicesCountTheFlowsOfTheRange() =
+        runTest {
+            filterFixture()
+            flows.insertAll(listOf(flow(7, startTs = 20_000, uid = 10_777, cc = "DE")))
+
+            val apps = repository.appsBetween(1_000, 9_000).sortedBy { it.uid }
+            assertEquals(listOf(APP_UID, OTHER_UID), apps.map { it.uid })
+            assertEquals(listOf("Example", null), apps.map { it.label })
+            assertEquals(listOf(4L, 2L), apps.map { it.flows })
+
+            val countries = repository.countriesBetween(1_000, 9_000).sortedBy { it.cc }
+            assertEquals(listOf("IT" to 2L, "US" to 3L), countries.map { it.cc to it.flows })
+            assertEquals(listOf("DE"), repository.countriesBetween(9_000, 30_000).map { it.cc })
+        }
+
+    /** The delayed invalidation of the History (P9b) relies on it: scrolling after a write reloads at once. */
+    @Test
+    fun aHistoryLoadAfterAWriteAnswersInvalid() =
+        runTest {
+            flows.insertAll((1L..200L).map { flow(it, startTs = 1_000 + it, endTs = 2_000 + it, closeReason = "fin") })
+            val source = repository.flowList(0, Long.MAX_VALUE)
+            val first =
+                source.load(PagingSource.LoadParams.Refresh(null, 50, true)) as PagingSource.LoadResult.Page
+
+            flows.insertAll(listOf(flow(500, startTs = 1_500)))
+
+            val next = source.load(PagingSource.LoadParams.Append(first.nextKey!!, 50, true))
+            assertTrue("result: $next", next is PagingSource.LoadResult.Invalid)
         }
 
     private suspend fun page(source: PagingSource<Int, FlowListRow>): List<FlowListRow> {
@@ -305,5 +439,6 @@ class ConnectionsQueriesTest {
 
     private companion object {
         const val APP_UID = 10_123
+        const val OTHER_UID = 10_456
     }
 }

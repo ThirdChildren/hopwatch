@@ -2,6 +2,8 @@
 package dev.hopwatch.feature.connections
 
 import dev.hopwatch.core.data.db.dao.FlowListRow
+import java.time.Instant
+import java.time.ZoneId
 
 /** Resources as "#id(args)": tests compare with the same function, never with Android resources. */
 class FakeTexts : ConnectionsTexts {
@@ -17,6 +19,29 @@ class FakeTexts : ConnectionsTexts {
     override fun time(ts: Long): String = "t$ts"
 
     override fun dateTime(ts: Long): String = "d$ts"
+
+    override fun quantity(
+        id: Int,
+        count: Int,
+        vararg args: Any,
+    ): String = "#$id[$count]" + args.joinToString(",", "(", ")")
+
+    /** Days of [date] are local dates of this zone, as on the device. */
+    var zone: ZoneId = ZoneId.of("Europe/Rome")
+
+    override fun date(ts: Long): String =
+        "day" +
+            Instant
+                .ofEpochMilli(ts)
+                .atZone(zone)
+                .toLocalDate()
+
+    override fun countryName(code: String): String = "country:$code"
+
+    /** Changed by a test to simulate a new language or 12/24 h setting. */
+    var formats: Any = 0
+
+    override fun formatKey(): Any = formats
 }
 
 fun listRow(
@@ -33,6 +58,7 @@ fun listRow(
     appPackage: String? = "org.example.app",
     closeReason: String? = null,
     screenOn: Boolean = true,
+    bytesDown: Long = 2_000,
 ) = FlowListRow(
     id = id,
     uid = uid,
@@ -50,7 +76,7 @@ fun listRow(
     startTs = startTs,
     endTs = endTs,
     bytesUp = 100,
-    bytesDown = 2_000,
+    bytesDown = bytesDown,
     screenOn = screenOn,
     closeReason = closeReason,
     appLabel = appLabel,
