@@ -412,11 +412,25 @@ class EngineEventsTest {
     fun unknownEventTypesAreIgnored() {
         val events =
             decode(
-                """[{"t":"stun","ts":1,"flowId":3},{"t":"dns_upstream","ts":1,"state":"ok"},""" +
-                    """{"t":"engine_error","ts":1,"code":"stack"}]""",
+                """[{"t":"stun","ts":1,"flowId":3},{"t":"engine_error","ts":1,"code":"stack"}]""",
             )
 
         assertEquals(EngineErrorCode.STACK, (events.single() as EngineError).code)
+    }
+
+    @Test
+    fun decodesDnsUpstream() {
+        // docs/ENGINE_API.md: only at a change of (state, err); no name or address.
+        val failing =
+            decodeOne<DnsUpstreamEvent>(
+                """{"t":"dns_upstream","ts":1764150000500,"state":"failing","err":"tls_verify"}""",
+            )
+        assertEquals(DnsUpstreamEvent(ts = 1_764_150_000_500, rawState = "failing", err = "tls_verify"), failing)
+        assertEquals(DotState.FAILING, failing.state)
+        assertEquals(DotState.IDLE, decodeOne<DnsUpstreamEvent>("""{"t":"dns_upstream","ts":1,"state":"idle"}""").state)
+        // A state added by a later engine is kept, as unknown.
+        assertEquals(DotState.UNKNOWN, decodeOne<DnsUpstreamEvent>("""{"t":"dns_upstream","ts":1,"state":"x"}""").state)
+        assertDropped("""{"t":"dns_upstream","ts":1}""", """{"t":"dns_upstream","state":"ok"}""")
     }
 
     @Test

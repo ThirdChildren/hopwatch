@@ -10,4 +10,7 @@
     <string name="url_natural_earth" translatable="false">https://www.naturalearthdata.com</string>
     <string name="url_apache2" translatable="false">https://www.apache.org/licenses/LICENSE-2.0</string>
     <string name="url_go_license" translatable="false">https://go.dev/LICENSE</string>
+    <!-- Privacy policies of the DoT presets (ADR-051), read on 2026-12-06. -->
+    <string name="url_privacy_quad9" translatable="false">https://quad9.net/privacy/policy/</string>
+    <string name="url_privacy_cloudflare" translatable="false">https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/</string>
 </resources>

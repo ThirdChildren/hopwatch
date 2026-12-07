@@ -36,11 +36,19 @@ public data class EngineStats(
     public val dnsQueries: Long = 0,
     public val dnsFailures: Long = 0,
     public val dnsCacheEntries: Long = 0,
-    /** `off`, `idle`, `ok` or `failing`; null until the engine sends it (P5c). */
+    /**
+     * `off`, `idle`, `ok` or `failing` ([DotState]); the initial state of
+     * the DoT resolver, since `dns_upstream` is never sent at start
+     * (finding 47). Null with an engine that does not send it.
+     */
     public val dotState: String? = null,
+    /** Queries forwarded over DoT (not those refused at once in the 20 s after a failure). */
     public val dotQueries: Long = 0,
+    /** DoT queries that failed on every address. */
     public val dotFailures: Long = 0,
+    /** Completed TLS handshakes (all full: no session resumption, ADR-079). */
     public val dotHandshakes: Long = 0,
+    /** Queries sent in clear because DoT failed and the fallback is on. */
     public val dnsFallbacks: Long = 0,
     /** Which GeoIP databases are loaded; null until the engine sends it (P6). */
     public val geo: GeoDbStatus? = null,

@@ -10,6 +10,12 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.hopwatch.HopWatchApplication
+import dev.hopwatch.core.data.db.entities.SessionEntity
+import dev.hopwatch.core.data.settings.DnsResolver
+import dev.hopwatch.core.engine.DnsUpstreamConfig
+import dev.hopwatch.core.engine.DotPresets
+import dev.hopwatch.core.engine.DotServer
+import dev.hopwatch.core.engine.EngineState
 import dev.hopwatch.core.engine.EngineStats
 import dev.hopwatch.geo.GeoDbState
 import kotlinx.coroutines.flow.first
@@ -44,6 +50,10 @@ class HopVpnServiceTest {
     private val host = InstrumentationRegistry.getArguments().getString("hostHttpHost", "10.0.2.2")
     private val port = InstrumentationRegistry.getArguments().getString("hostHttpPort", "8765").toInt()
     private val dnsName = InstrumentationRegistry.getArguments().getString("dnsTestName", "example.com")
+    private val dotResolver =
+        DnsResolver.fromKey(InstrumentationRegistry.getArguments().getString("dotResolver", "quad9")).also {
+            require(it.preset != null) { "dotResolver must be a DoT preset" }
+        }
 
     @Before
     fun grantConsent() {
@@ -180,6 +190,121 @@ class HopVpnServiceTest {
     }
 
     @Test
+    fun dotResolvesAndNothingGoesToPort53() {
+        // ADR-051, finding 47: DoT (Quad9 by default); the queries leave on 853, never on 53.
+        assumeTrue("Intercept DNS is off", runBlocking { graph.settings.load().interceptDns })
+        val runId = startVpn()
+        val upstream = graph.dnsUpstream.status.value
+        assertEquals(DnsUpstreamConfig.Dot(dotResolver.preset!!), upstream?.config)
+        assertTrue("not working at start: $upstream", upstream?.health != DotHealth.FAILING)
+
+        val before = stats()
+        val address = InetAddress.getByName(dnsName)
+        val after = stats()
+        assertTrue("no DoT query", after.dotQueries > before.dotQueries)
+        assertEquals("a DoT failure", before.dotFailures, after.dotFailures)
+        assertEquals("fallback without a choice", 0L, after.dnsFallbacks)
+        assertEquals(
+            DotHealth.WORKING,
+            graph.dnsUpstream.status.value
+                ?.health,
+        )
+        assertNull(
+            graph.dnsUpstream.status.value
+                ?.alert,
+        )
+        httpHead(address, dnsName)
+
+        val session = stopAndAwaitSession(runId)
+        val queries = runBlocking { graph.database.dnsQueryDao().all() }.filter { it.sessionId == session.id }
+        val query = queries.firstOrNull { it.qname == dnsName && it.via == "fake" }
+        assertNotNull("no dns_queries row for $dnsName", query)
+        assertEquals("dot", query!!.upstream)
+        val flows = runBlocking { graph.database.flowDao().bySession(session.id) }
+        assertTrue("a flow to port 53", flows.none { it.dstPort == 53 })
+        assertTrue("DoT connections are not flows", flows.none { it.dstPort == 853 })
+    }
+
+    @Test
+    fun aNewResolverAppliesWithoutRestartingTheVpn() {
+        // ADR-051: Quad9, then Cloudflare from Settings, in the same engine run.
+        assumeTrue("Intercept DNS is off", runBlocking { graph.settings.load().interceptDns })
+        useResolver(DnsResolver.QUAD9)
+        val runId = startVpn()
+        val start = stats()
+        // Quad9 answers REFUSED to some networks (docs/TESTING.md): the DoT exchange is what counts here.
+        runCatching { InetAddress.getByName(dnsName) }.onSuccess { httpHead(it, dnsName) }
+        val quad9 = stats()
+        assertTrue("no DoT query to Quad9", quad9.dotQueries > start.dotQueries)
+        assertEquals("a DoT failure with Quad9", start.dotFailures, quad9.dotFailures)
+
+        useResolver(DnsResolver.CLOUDFLARE)
+        awaitCondition("Cloudflare not applied") {
+            graph.dnsUpstream.status.value
+                ?.config == DnsUpstreamConfig.Dot(DotPresets.CLOUDFLARE)
+        }
+        val other = InetAddress.getByName(OTHER_NAME)
+        val cloudflare = stats()
+        assertTrue("no DoT query to Cloudflare", cloudflare.dotQueries > quad9.dotQueries)
+        assertTrue("no new handshake", cloudflare.dotHandshakes > quad9.dotHandshakes)
+        assertEquals(
+            DotHealth.WORKING,
+            graph.dnsUpstream.status.value
+                ?.health,
+        )
+        httpHead(other, OTHER_NAME)
+        assertEquals("the VPN restarted", EngineState.Running(runId), graph.engineClient.state.value)
+
+        val session = stopAndAwaitSession(runId)
+        val queries = runBlocking { graph.database.dnsQueryDao().all() }.filter { it.sessionId == session.id }
+        assertTrue(queries.any { it.qname == OTHER_NAME && it.upstream == "dot" })
+        assertTrue(runBlocking { graph.database.flowDao().bySession(session.id) }.none { it.dstPort == 53 })
+    }
+
+    @Test
+    fun anUnreachableCustomResolverFailsAndTheHomeIsTold() {
+        // Nothing listens on the host's port 853: the resolution fails, no fallback in clear.
+        assumeTrue("Intercept DNS is off", runBlocking { graph.settings.load().interceptDns })
+        val custom = DotServer("dot.hopwatch.test", listOf(host))
+        assertTrue(runBlocking { graph.settings.setCustomDot(custom) })
+        runBlocking { graph.settings.setDnsFallback(false) }
+        val runId = startVpn()
+        assertEquals(
+            DnsUpstreamConfig.Dot(custom),
+            graph.dnsUpstream.status.value
+                ?.config,
+        )
+
+        val resolved = runCatching { InetAddress.getByName(dnsName) }
+        assertTrue("resolved without a resolver: $resolved", resolved.isFailure)
+        awaitCondition("no dns_upstream failing") {
+            graph.dnsUpstream.status.value
+                ?.health == DotHealth.FAILING
+        }
+        val status = graph.dnsUpstream.status.value!!
+        assertEquals(DnsUpstreamAlert.FAILING, status.alert)
+        assertTrue("error class: ${status.error}", status.error in setOf("refused", "timeout", "unreachable"))
+        val after = stats()
+        assertTrue(after.dotFailures > 0)
+        assertEquals(0L, after.dnsFallbacks)
+        assertEquals("failing", after.dotState)
+
+        // "Use the network DNS" of the error card: the queries resolve again, in clear.
+        assertTrue(runBlocking { graph.settings.setDnsResolver(DnsResolver.NETWORK) })
+        awaitCondition("network DNS not applied") {
+            graph.dnsUpstream.status.value
+                ?.alert == null
+        }
+        assertEquals(
+            DotHealth.OFF,
+            graph.dnsUpstream.status.value
+                ?.health,
+        )
+        InetAddress.getByName(OTHER_NAME)
+        stopAndAwaitSession(runId)
+    }
+
+    @Test
     fun secondStartWhileRunningIsIgnored() {
         context.startService(serviceIntent(HopVpnService.ACTION_START))
         val on = awaitState { it is VpnState.On || it is VpnState.Error }
@@ -191,6 +316,61 @@ class HopVpnServiceTest {
 
         assertEquals(runId, graph.engineClient.state.value)
         assertTrue(graph.vpnState.state.value is VpnState.On)
+    }
+
+    /** The DNS settings back to the defaults of ADR-051 (the custom resolver, if any, stays saved). */
+    @After
+    fun restoreDnsSettings() {
+        runBlocking {
+            graph.settings.setDnsResolver(DnsResolver.QUAD9)
+            graph.settings.setDnsFallback(false)
+        }
+    }
+
+    /**
+     * The preset of the tests that need names resolved (instrumentation
+     * argument `dotResolver`, a [DnsResolver] key; default Quad9, the
+     * default of the app). The tests that switch resolver choose their own.
+     */
+    @Before
+    fun chooseResolver() {
+        useResolver(dotResolver)
+        runBlocking { graph.settings.setDnsFallback(false) }
+    }
+
+    private fun useResolver(resolver: DnsResolver) {
+        assertTrue(runBlocking { graph.settings.setDnsResolver(resolver) })
+    }
+
+    private fun startVpn(): Long {
+        context.startService(serviceIntent(HopVpnService.ACTION_START))
+        val on = awaitState { it is VpnState.On || it is VpnState.Error }
+        assertTrue("VPN did not start: $on", on is VpnState.On)
+        awaitCondition("the default network is not the VPN") { defaultNetworkIsVpn() }
+        return (graph.engineClient.state.value as EngineState.Running).runId
+    }
+
+    private fun stopAndAwaitSession(runId: Long): SessionEntity {
+        val ended = graph.ingestor.stats().runsEnded
+        context.startService(serviceIntent(HopVpnService.ACTION_STOP))
+        assertEquals(VpnState.Off, awaitState { it == VpnState.Off || it is VpnState.Error })
+        awaitCondition("run $runId did not end") { graph.ingestor.stats().runsEnded > ended }
+        return runBlocking { graph.database.sessionDao().all() }.last()
+    }
+
+    /** A HEAD over plain HTTP to a resolved address: the browsing of the plan, without a browser. */
+    private fun httpHead(
+        address: InetAddress,
+        name: String,
+    ) {
+        val reply =
+            Socket().use { socket ->
+                socket.soTimeout = TIMEOUT_MS.toInt()
+                socket.connect(InetSocketAddress(address, 80), TIMEOUT_MS.toInt())
+                socket.getOutputStream().write("HEAD / HTTP/1.0\r\nHost: $name\r\n\r\n".toByteArray())
+                socket.getInputStream().readBytes().decodeToString()
+            }
+        assertTrue("no HTTP reply from $name: $reply", reply.startsWith("HTTP/"))
     }
 
     private fun serviceIntent(action: String) = Intent(context, HopVpnService::class.java).setAction(action)
@@ -239,5 +419,6 @@ class HopVpnServiceTest {
         const val POLL_MS = 100L
         const val SETTLE_MS = 1_000L
         const val FAKE_DNS = "10.111.222.2"
+        const val OTHER_NAME = "example.org"
     }
 }

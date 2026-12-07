@@ -5,6 +5,8 @@ import dev.hopwatch.core.engine.EngineStats
 import dev.hopwatch.geo.GeoDbState
 import dev.hopwatch.geo.GeoStatus
 import dev.hopwatch.vpn.DnsStatus
+import dev.hopwatch.vpn.DnsUpstreamAlert
+import dev.hopwatch.vpn.DnsUpstreamStatus
 import dev.hopwatch.vpn.PrivateDnsState
 import dev.hopwatch.vpn.VpnState
 
@@ -107,10 +109,17 @@ sealed interface GeoSummary {
     }
 }
 
-/** The text of the DNS card (P7b; privacy review of P7b, L7 and M2). */
+/**
+ * The text of the DNS card (P7b; privacy review of P7b, L7 and M2). Each
+ * text that says where the names go has a DoT and a clear-text variant
+ * ([HomeUiState.dnsResolverName], P7c, finding 68).
+ */
 enum class DnsNote {
     /** "Intercept DNS" could not be read: this session runs without interception. */
     SETTINGS_UNREADABLE,
+
+    /** The saved custom resolver is not valid: this session runs without interception. */
+    CUSTOM_INVALID,
     INTERCEPT_OFF,
 
     /** Private DNS mode still unknown: cautious text, valid for every mode. */
@@ -127,6 +136,10 @@ enum class DnsNote {
                     SETTINGS_UNREADABLE
                 }
 
+                status.customDotInvalid -> {
+                    CUSTOM_INVALID
+                }
+
                 !status.intercept -> {
                     INTERCEPT_OFF
                 }
@@ -139,6 +152,38 @@ enum class DnsNote {
                         is PrivateDnsState.StrictNotApplied -> STRICT_NOT_APPLIED
                     }
                 }
+            }
+    }
+}
+
+/** [DnsNote] with the variant for where the names go: DoT ([of] `dot`) or in clear. */
+enum class DnsCardText {
+    SETTINGS_UNREADABLE,
+    CUSTOM_INVALID,
+    INTERCEPT_OFF,
+    READING_DOT,
+    READING_NETWORK,
+    VISIBLE_DOT,
+    VISIBLE_NETWORK,
+    STRICT_DOT,
+    STRICT_NETWORK,
+    STRICT_NOT_APPLIED_DOT,
+    STRICT_NOT_APPLIED_NETWORK,
+    ;
+
+    companion object {
+        fun of(
+            note: DnsNote,
+            dot: Boolean,
+        ): DnsCardText =
+            when (note) {
+                DnsNote.SETTINGS_UNREADABLE -> SETTINGS_UNREADABLE
+                DnsNote.CUSTOM_INVALID -> CUSTOM_INVALID
+                DnsNote.INTERCEPT_OFF -> INTERCEPT_OFF
+                DnsNote.READING -> if (dot) READING_DOT else READING_NETWORK
+                DnsNote.VISIBLE -> if (dot) VISIBLE_DOT else VISIBLE_NETWORK
+                DnsNote.STRICT -> if (dot) STRICT_DOT else STRICT_NETWORK
+                DnsNote.STRICT_NOT_APPLIED -> if (dot) STRICT_NOT_APPLIED_DOT else STRICT_NOT_APPLIED_NETWORK
             }
     }
 }
@@ -165,11 +210,45 @@ enum class VpnOnDns {
     }
 }
 
+/**
+ * Cause of a DoT failure as the Home names it (the `err` class of
+ * `dns_upstream`, docs/ENGINE_API.md); never a name or an address.
+ */
+enum class DotErrorCause {
+    TLS_VERIFY,
+    TLS_HANDSHAKE,
+    TIMEOUT,
+    REFUSED,
+    UNREACHABLE,
+    PERMISSION,
+    PROTECT,
+
+    /** `other`, a class added by a newer engine, or none. */
+    OTHER,
+    ;
+
+    companion object {
+        fun of(err: String?): DotErrorCause =
+            when (err) {
+                "tls_verify" -> TLS_VERIFY
+                "tls_handshake" -> TLS_HANDSHAKE
+                "timeout" -> TIMEOUT
+                "refused" -> REFUSED
+                "unreachable" -> UNREACHABLE
+                "permission" -> PERMISSION
+                "protect" -> PROTECT
+                else -> OTHER
+            }
+    }
+}
+
 data class HomeUiState(
     val engine: EngineStatus = EngineStatus.Loading,
     val vpn: VpnState = VpnState.Off,
     /** Interception and Private DNS while the VPN is on (P7b); null otherwise. */
     val dns: DnsStatus? = null,
+    /** The DNS upstream and the state of the DoT resolver while the VPN is on (P7c); null otherwise. */
+    val dnsUpstream: DnsUpstreamStatus? = null,
     val geo: GeoSummary = GeoSummary.Loading,
     /** Shown counters; polled only while the screen is visible and the VPN is on. */
     val stats: HomeStats? = null,
@@ -211,6 +290,24 @@ data class HomeUiState(
     val alwaysOn: Boolean get() = (vpn as? VpnState.On)?.alwaysOn == true
 
     val dnsNote: DnsNote? get() = dns?.let(DnsNote::of)
+
+    /** The text of the DNS card: [dnsNote] with its DoT or clear-text variant. */
+    val dnsCardText: DnsCardText? get() = dnsNote?.let { DnsCardText.of(it, dot = dnsResolverName != null) }
+
+    /**
+     * The DoT resolver the names go to, or null when they go in clear to
+     * the DNS servers of the network (or nothing is known yet: the texts
+     * then never promise encryption).
+     */
+    val dnsResolverName: String? get() = dnsUpstream?.dot?.server?.name
+
+    /** The fallback in clear is on (the card says what it means, finding 47). */
+    val dnsFallbackOn: Boolean get() = dnsUpstream?.dot?.fallbackToNetwork == true
+
+    /** Error card (DoT failing, no fallback) or note (fallback in use); null when DoT works. */
+    val dnsAlert: DnsUpstreamAlert? get() = dnsUpstream?.alert
+
+    val dnsErrorCause: DotErrorCause get() = DotErrorCause.of(dnsUpstream?.error)
 
     val vpnOnDns: VpnOnDns get() = VpnOnDns.of(dns)
 

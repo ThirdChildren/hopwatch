@@ -12,6 +12,7 @@ L'app analizza i **metadati** (chi, verso dove, quando, quanto). Non legge i con
 
 1. **Nessun dato lascia il telefono.** Niente telemetria, analytics, crash reporting remoto. Le uniche connessioni dell'app sono:
    - quelle inoltrate per conto delle altre app;
+   - le query DNS delle app inoltrate dal DNS fittizio, solo con "Intercetta DNS" attivo (default): in DNS over TLS (porta 853) verso il resolver scelto (Quad9 di default; Quad9 senza filtro, Cloudflare o personalizzato), con indirizzi IP letterali, senza risoluzioni per trovarlo e con connessioni aperte solo quando arriva una query (niente prefetch né sonde); oppure in chiaro (porta 53) verso i DNS della rete se l'utente sceglie "DNS della rete" o, solo per le query che falliscono in DoT, se accende il fallback. Non sono flussi di un'app: sono elencate in "Informazioni → Connessioni di HopWatch" con il nome del resolver. Con l'upstream WireGuard (M5) devono passare nel tunnel come le connessioni inoltrate;
    - le sonde di misura avviate dall'utente o abilitate esplicitamente (RTT, traceroute);
    - l'aggiornamento dei database GeoIP, solo su azione esplicita dell'utente.
 2. **Zero dipendenze Google proprietarie**: niente Play Services, Firebase, Crashlytics, ML Kit, Google Maps SDK. AndroidX/Jetpack va bene (open source, nessuna rete).

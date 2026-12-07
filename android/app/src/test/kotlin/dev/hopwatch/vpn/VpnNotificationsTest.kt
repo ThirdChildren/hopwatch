@@ -32,4 +32,13 @@ class VpnNotificationsTest {
     fun startFromTheAppIsExplainedByTheHomeOnly() {
         assertNull(VpnNotifications.startFailureText(VpnError.NETWORK_PERMISSION_DENIED, fromApp = true))
     }
+
+    @Test
+    fun statusTextFollowsTheDnsUpstream() {
+        // docs/plans/M1.md §P7c: the status notification changes text only with the state.
+        assertEquals(R.string.notification_status_text, VpnNotifications.statusText(StatusDns.NORMAL))
+        assertEquals(R.string.notification_status_dot_failing, VpnNotifications.statusText(StatusDns.DOT_FAILING))
+        assertEquals(R.string.notification_status_dot_fallback, VpnNotifications.statusText(StatusDns.FALLBACK_IN_USE))
+        assertEquals(R.string.notification_status_dot_refusing, VpnNotifications.statusText(StatusDns.DOT_REFUSING))
+    }
 }

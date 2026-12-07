@@ -270,6 +270,23 @@ public data class DnsEvent(
     }
 }
 
+/**
+ * `dns_upstream`: the DoT resolver changed state (ADR-051, ADR-079). Only
+ * at a change of ([state], [err]), never at start: the initial state is
+ * `Stats().dotState`. `idle` and `ok` alternate at every pause and both mean
+ * "working"; only `failing` is an error (finding 47). [err], with
+ * `failing`: `tls_verify`, `tls_handshake`, `timeout`, `refused`,
+ * `unreachable`, `permission`, `protect` or `other`. No name or address.
+ */
+@Serializable
+public data class DnsUpstreamEvent(
+    override val ts: Long,
+    @SerialName("state") public val rawState: String,
+    public val err: String? = null,
+) : EngineEvent {
+    public val state: DotState get() = DotState.fromWire(rawState)
+}
+
 /** `events_dropped`: the engine queue was full and [n] events were discarded. */
 @Serializable
 public data class EventsDropped(
@@ -297,8 +314,7 @@ public object EngineEvents {
     /**
      * Decodes a JSON array of events. Malformed elements are skipped, so one
      * bad event never drops the rest of the batch; event types this app
-     * version does not know (added by later milestones, e.g. `dns_upstream`
-     * until P7c) are ignored. Returns an empty list if the payload itself is
+     * version does not know (added by later milestones) are ignored. Returns an empty list if the payload itself is
      * not a JSON array.
      */
     public fun decode(payload: ByteArray): List<EngineEvent> {
@@ -320,6 +336,7 @@ public object EngineEvents {
                 "flow_update" -> FlowUpdate.serializer()
                 "flow_close" -> FlowClose.serializer()
                 "dns" -> DnsEvent.serializer()
+                "dns_upstream" -> DnsUpstreamEvent.serializer()
                 "events_dropped" -> EventsDropped.serializer()
                 "engine_error" -> EngineError.serializer()
                 else -> return null

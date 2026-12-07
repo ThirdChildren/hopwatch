@@ -2,6 +2,9 @@
 package dev.hopwatch.ui.settings
 
 import android.text.format.Formatter
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -13,8 +16,12 @@ import dev.hopwatch.core.data.context.isUsageAccessGranted
 import dev.hopwatch.core.data.erase.EraseResult
 import dev.hopwatch.core.data.erase.EraseSummary
 import dev.hopwatch.core.data.retention.RetentionPolicy
+import dev.hopwatch.core.data.settings.DnsResolver
 import dev.hopwatch.core.data.settings.Settings
 import dev.hopwatch.core.data.settings.SettingsValues
+import dev.hopwatch.core.engine.DotServer
+import dev.hopwatch.core.engine.DotServerError
+import dev.hopwatch.core.engine.DotServerParse
 import dev.hopwatch.vpn.VpnState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -41,6 +48,15 @@ data class SettingsUiState(
     /** "Usage access" granted in the system settings (only the user can change it there). */
     val usageAccessGranted: Boolean = false,
     val interceptDns: Boolean = true,
+    /** The DNS upstream chosen (ADR-051); applied to the running VPN at once. */
+    val dnsResolver: DnsResolver = DnsResolver.QUAD9,
+    /** The saved custom resolver, if any. */
+    val customDot: DotServer? = null,
+    val dnsFallback: Boolean = false,
+    /** The form of the custom resolver is open. */
+    val customEditing: Boolean = false,
+    /** Why the custom resolver typed was not saved; null when there is nothing to say. */
+    val customError: DotServerError? = null,
     /** Formatted size of the database files; null until measured. */
     val databaseSize: String? = null,
     /** The VPN is on (or starting/stopping): "Delete all data" waits for it to be off. */
@@ -50,6 +66,31 @@ data class SettingsUiState(
     val erasing: Boolean = false,
     val eraseOutcome: EraseOutcome? = null,
 ) {
+    /** The resolver the names go to over DoT, null with "DNS of the network" (the texts say "in clear"). */
+    val dotResolverName: String?
+        get() =
+            when (dnsResolver) {
+                DnsResolver.NETWORK -> null
+                DnsResolver.CUSTOM -> customDot?.name
+                else -> dnsResolver.preset?.name
+            }
+
+    /** The saved custom resolver is in use and its form is closed: its summary and "Edit" are shown. */
+    val showCustomSummary: Boolean
+        get() = dnsResolver == DnsResolver.CUSTOM && customDot != null && !customEditing
+
+    /**
+     * "Custom" is chosen but the saved resolver no longer validates (damaged
+     * file): the VPN starts without interception until it is typed again.
+     */
+    val customSavedInvalid: Boolean get() = dnsResolver == DnsResolver.CUSTOM && customDot == null
+
+    /** The form is open: asked for, or needed because the saved resolver is not valid. */
+    val showCustomForm: Boolean get() = customEditing || customSavedInvalid
+
+    /** The fallback only exists with DoT. */
+    val showFallback: Boolean get() = dotResolverName != null
+
     /** The choices shown, with the current value even if it is not a preset. */
     val retentionOptions: List<Int>
         get() = (RETENTION_PRESETS + retentionDays).distinct().sorted()
@@ -120,6 +161,8 @@ class SettingsViewModel(
     private val eraseAll: suspend () -> EraseResult = { EraseResult.Failed },
 ) : ViewModel() {
     private data class Local(
+        val customEditing: Boolean = false,
+        val customError: DotServerError? = null,
         val usageAccessGranted: Boolean = false,
         val databaseSize: String? = null,
         val eraseConfirm: EraseSummary? = null,
@@ -175,6 +218,79 @@ class SettingsViewModel(
 
     fun onInterceptDnsToggled(enabled: Boolean) {
         viewModelScope.launch { settings.setInterceptDns(enabled) }
+    }
+
+    /**
+     * The name typed for a custom resolver. Compose state written at once
+     * (a text field fed through an asynchronous flow loses keystrokes).
+     */
+    var customName: String by mutableStateOf("")
+        private set
+
+    /** The IP literals typed for a custom resolver (1–4, separated by commas or spaces). */
+    var customAddresses: String by mutableStateOf("")
+        private set
+
+    /**
+     * A resolver chosen in the list: saved at once, and the running VPN
+     * follows without a restart (ADR-051). "Custom" without a saved
+     * resolver only opens its form: it is chosen when [onCustomSaved]
+     * accepts what was typed.
+     */
+    fun onDnsResolverSelected(resolver: DnsResolver) {
+        if (resolver == DnsResolver.CUSTOM) {
+            if (uiState.value.customDot == null) {
+                local.update { it.copy(customEditing = true, customError = null) }
+            } else {
+                local.update { it.copy(customEditing = false, customError = null) }
+                viewModelScope.launch { settings.setDnsResolver(DnsResolver.CUSTOM) }
+            }
+            return
+        }
+        local.update { it.copy(customEditing = false, customError = null) }
+        viewModelScope.launch { settings.setDnsResolver(resolver) }
+    }
+
+    /** "Edit" on the saved custom resolver: the form opens with its values. */
+    fun onCustomEdit() {
+        uiState.value.customDot?.let {
+            customName = it.name
+            customAddresses = it.addrs.joinToString(", ")
+        }
+        local.update { it.copy(customEditing = true, customError = null) }
+    }
+
+    fun onCustomNameChanged(text: String) {
+        customName = text
+        local.update { it.copy(customError = null) }
+    }
+
+    fun onCustomAddressesChanged(text: String) {
+        customAddresses = text
+        local.update { it.copy(customError = null) }
+    }
+
+    /** Validated before saving ([DotServer.parse]); a valid resolver is saved and chosen. */
+    fun onCustomSaved() {
+        when (val parsed = DotServer.parse(customName, customAddresses)) {
+            is DotServerParse.Invalid -> {
+                local.update { it.copy(customError = parsed.error) }
+            }
+
+            is DotServerParse.Valid -> {
+                local.update { it.copy(customEditing = false, customError = null) }
+                viewModelScope.launch { settings.setCustomDot(parsed.server) }
+            }
+        }
+    }
+
+    fun onCustomCancelled() {
+        local.update { it.copy(customEditing = false, customError = null) }
+    }
+
+    /** "If the encrypted resolver does not answer, use the network DNS in clear": off by default. */
+    fun onDnsFallbackToggled(enabled: Boolean) {
+        viewModelScope.launch { settings.setDnsFallback(enabled) }
     }
 
     /** Opens the confirmation, which names the recording in progress and the snapshots that would go. */
@@ -263,6 +379,11 @@ class SettingsViewModel(
         foregroundAppsEnabled = foregroundAppsEnabled,
         usageAccessGranted = l.usageAccessGranted,
         interceptDns = interceptDns,
+        dnsResolver = dnsResolver,
+        customDot = customDot,
+        dnsFallback = dnsFallback,
+        customEditing = l.customEditing,
+        customError = l.customError,
         databaseSize = l.databaseSize,
         vpnActive = vpnActive,
         // The VPN started while the dialog was open: the button explains why it is disabled.

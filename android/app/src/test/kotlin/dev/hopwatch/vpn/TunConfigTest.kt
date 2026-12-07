@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.hopwatch.vpn
 
+import dev.hopwatch.core.engine.DnsUpstreamConfig
 import dev.hopwatch.core.engine.EngineConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -80,7 +81,12 @@ class TunConfigTest {
             val tun = TunConfig.m1(session = "HopWatch", interceptDns = intercept)
             val recorder = RecordingBuilder()
             tun.applyTo(recorder)
-            val engine = EngineConfig.forBuild(debuggable = false, fakeDns = tun.fakeDns)
+            val engine =
+                EngineConfig.forBuild(
+                    debuggable = false,
+                    dns = DnsUpstreamConfig.DEFAULT,
+                    fakeDns = tun.fakeDns,
+                )
 
             val announced = recorder.calls.filter { it.startsWith("dns ") }.map { it.removePrefix("dns ") }
             assertEquals(announced, listOfNotNull(engine.fakeDns.takeIf { it.isNotEmpty() }))

@@ -49,7 +49,8 @@ fun HopWatchApp(
         Destination.ABOUT -> {
             BackHandler { destination = Destination.HOME }
             val geo by homeViewModel.geo.collectAsStateWithLifecycle()
-            AboutScreen(onBack = { destination = Destination.HOME }, geo = geo)
+            val ownDns by homeViewModel.ownDns.collectAsStateWithLifecycle()
+            AboutScreen(onBack = { destination = Destination.HOME }, geo = geo, ownDns = ownDns)
         }
 
         Destination.SETTINGS -> {

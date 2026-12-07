@@ -82,9 +82,12 @@ sealed interface PrivateDnsState {
  * DNS state. `AppGraph.dnsStatus` is null while the VPN is off.
  * [settingsUnreadable]: "Intercept DNS" could not be read, so this session
  * runs without interception, as in M0 (privacy review of P7b, L7).
+ * [customDotInvalid]: the saved custom DoT resolver no longer validates, so
+ * this session runs without interception too (privacy review of P7c).
  */
 data class DnsStatus(
     val intercept: Boolean,
     val privateDns: PrivateDnsState,
     val settingsUnreadable: Boolean = false,
+    val customDotInvalid: Boolean = false,
 )

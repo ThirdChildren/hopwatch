@@ -65,7 +65,9 @@ class EngineClientTest {
             assertEquals(42, binding.startedFd)
             assertEquals(
                 """{"mtu":1500,"logLevel":"warn","batchIntervalMs":500,"fakeDns":"","dnsServers":[],""" +
-                    """"dnsUpstream":"network","echFronts":[]}""",
+                    """"dnsUpstream":"dot","dotServer":{"name":"dns.quad9.net",""" +
+                    """"addrs":["9.9.9.9","149.112.112.112","2620:fe::fe","2620:fe::9"]},""" +
+                    """"dnsFallback":"none","echFronts":[]}""",
                 binding.startedConfig,
             )
             assertEquals(EngineState.Running(runId = 1), client.state.value)
@@ -205,7 +207,7 @@ class EngineClientTest {
                 """[{"t":"flow_update","id":2,"ts":1,"up":0,"down":0},{"t":"stun"},{"t":"flow_update","id":3}]"""
                     .encodeToByteArray(),
             )
-            binding.sink!!.onEvents("""[{"t":"dns_upstream","ts":1,"state":"ok"}]""".encodeToByteArray())
+            binding.sink!!.onEvents("""[{"t":"stun","ts":1}]""".encodeToByteArray())
             runCurrent()
 
             assertEquals(

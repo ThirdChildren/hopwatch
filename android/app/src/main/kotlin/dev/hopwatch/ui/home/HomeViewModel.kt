@@ -9,12 +9,16 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.hopwatch.AppGraph
+import dev.hopwatch.core.data.settings.DnsResolver
+import dev.hopwatch.core.data.settings.SettingsValues
 import dev.hopwatch.core.engine.EngineBinding
 import dev.hopwatch.core.engine.EngineStats
 import dev.hopwatch.core.engine.EngineVersion
 import dev.hopwatch.core.engine.GomobileEngineBinding
 import dev.hopwatch.geo.GeoStatus
+import dev.hopwatch.ui.about.OwnDns
 import dev.hopwatch.vpn.DnsStatus
+import dev.hopwatch.vpn.DnsUpstreamStatus
 import dev.hopwatch.vpn.VpnState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -26,8 +30,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -65,6 +71,12 @@ class HomeViewModel(
     private val dnsStatus: StateFlow<DnsStatus?> = MutableStateFlow(null),
     /** The GeoIP databases (finding 26). */
     private val geoStatus: StateFlow<GeoStatus> = MutableStateFlow(GeoStatus()),
+    /** The DNS upstream and the DoT resolver's state of the running VPN (P7c); null while it is off. */
+    private val dnsUpstream: StateFlow<DnsUpstreamStatus?> = MutableStateFlow(null),
+    /** The settings, for the own connections listed in Informazioni (finding 48). */
+    settingsValues: Flow<SettingsValues> = emptyFlow(),
+    /** "Use the network DNS" of the DoT error card: the resolver choice [DnsResolver.NETWORK]. */
+    private val useNetworkDns: suspend () -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
@@ -91,9 +103,17 @@ class HomeViewModel(
             .distinctUntilChanged()
             .flowOn(computeDispatcher)
 
+    private val dnsFlow: Flow<Pair<DnsStatus?, DnsUpstreamStatus?>> =
+        combine(dnsStatus, dnsUpstream) { dns, upstream -> dns to upstream }
+
     val uiState: StateFlow<HomeUiState> =
-        combine(local, vpnState, statsFlow, dnsStatus, geoStatus.map(GeoSummary::of)) { l, vpn, s, dns, geo ->
-            l.toUiState(vpn, s).copy(dns = dns.takeIf { vpn is VpnState.On }, geo = geo)
+        combine(local, vpnState, statsFlow, dnsFlow, geoStatus.map(GeoSummary::of)) { l, vpn, s, dns, geo ->
+            val on = vpn is VpnState.On
+            l.toUiState(vpn, s).copy(
+                dns = dns.first.takeIf { on },
+                dnsUpstream = dns.second.takeIf { on },
+                geo = geo,
+            )
         }.stateIn(
             scope = viewModelScope,
             // Stop polling as soon as the screen is not visible.
@@ -101,9 +121,17 @@ class HomeViewModel(
             initialValue =
                 local.value.toUiState(vpnState.value, stats = null).copy(
                     dns = dnsStatus.value.takeIf { vpnState.value is VpnState.On },
+                    dnsUpstream = dnsUpstream.value.takeIf { vpnState.value is VpnState.On },
                     geo = GeoSummary.of(geoStatus.value),
                 ),
         )
+
+    /** For Informazioni: HopWatch's own DNS connections, from the settings (finding 48). */
+    val ownDns: StateFlow<OwnDns> =
+        settingsValues
+            .map(OwnDns::of)
+            .catch { emit(OwnDns.NotIntercepted) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0), OwnDns.Loading)
 
     /** For Informazioni: only the GeoIP state, without polling the engine. */
     val geo: StateFlow<GeoSummary> =
@@ -169,6 +197,16 @@ class HomeViewModel(
     }
 
     /**
+     * "Use the network DNS" on the DoT error card: an explicit choice of
+     * the user, written to the settings; the running VPN follows at once
+     * (`UpdateConfig`) and the names leave in clear, as the button says.
+     */
+    fun onUseNetworkDnsClicked() {
+        if (currentState().dnsAlert == null) return
+        viewModelScope.launch { useNetworkDns() }
+    }
+
+    /**
      * The screen comes back: the user may have changed a permission, or
      * always-on and lockdown, in Settings. Only the running service can read
      * the VPN flags (ADR-038).
@@ -186,7 +224,10 @@ class HomeViewModel(
     }
 
     // Read from the sources, not from uiState: it is not updated while nobody collects it.
-    private fun currentState(): HomeUiState = local.value.toUiState(vpnState.value, stats = null)
+    private fun currentState(): HomeUiState =
+        local.value.toUiState(vpnState.value, stats = null).copy(
+            dnsUpstream = dnsUpstream.value.takeIf { vpnState.value is VpnState.On },
+        )
 
     private fun pollStats(): Flow<HomeStats?> =
         flow {
@@ -283,6 +324,9 @@ class HomeViewModel(
                         debugBuild = graph.debuggable,
                         dnsStatus = graph.dnsStatus,
                         geoStatus = graph.geoDatabases.status,
+                        dnsUpstream = graph.dnsUpstream.status,
+                        settingsValues = graph.settings.values,
+                        useNetworkDns = { graph.settings.setDnsResolver(DnsResolver.NETWORK) },
                     )
                 }
             }

@@ -4,6 +4,9 @@ package dev.hopwatch.core.data.settings
 import android.content.Context
 import android.content.SharedPreferences
 import dev.hopwatch.core.data.retention.RetentionPolicy
+import dev.hopwatch.core.engine.DnsUpstreamConfig
+import dev.hopwatch.core.engine.DotPresets
+import dev.hopwatch.core.engine.DotServer
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -22,7 +25,56 @@ data class SettingsValues(
     val foregroundAppsEnabled: Boolean = false,
     /** Fake DNS in the TUN (ADR-039), used by the VPN from P7b: on by default. */
     val interceptDns: Boolean = true,
-)
+    /** Where the fake DNS forwards the queries (ADR-051): DoT to Quad9 by default. */
+    val dnsResolver: DnsResolver = DnsResolver.QUAD9,
+    /** The saved custom resolver, kept when another one is chosen; null if none (or unreadable). */
+    val customDot: DotServer? = null,
+    /** DoT failures go in clear to the DNS servers of the network: off by default (ADR-051). */
+    val dnsFallback: Boolean = false,
+) {
+    /**
+     * The engine keys for these choices (finding 47: always explicit), or
+     * null when [DnsResolver.CUSTOM] is chosen without a valid saved
+     * resolver (only a damaged settings file): the VPN then runs without
+     * interception, as when the settings cannot be read.
+     */
+    fun dnsUpstream(): DnsUpstreamConfig? =
+        when (dnsResolver) {
+            DnsResolver.NETWORK -> DnsUpstreamConfig.Network
+            DnsResolver.CUSTOM -> customDot?.let { DnsUpstreamConfig.Dot(it, dnsFallback) }
+            else -> DnsUpstreamConfig.Dot(checkNotNull(dnsResolver.preset), dnsFallback)
+        }
+}
+
+/**
+ * The resolver choices of Settings → DNS (ADR-051, docs/plans/M1.md §P7c).
+ * [key] is what the settings file stores; [preset] the DoT resolver of a
+ * preset.
+ */
+enum class DnsResolver(
+    val key: String,
+    val preset: DotServer?,
+) {
+    /** The default: filters malicious domains (answered as NXDOMAIN). */
+    QUAD9("quad9", DotPresets.QUAD9),
+    QUAD9_UNFILTERED("quad9_unfiltered", DotPresets.QUAD9_UNFILTERED),
+    CLOUDFLARE("cloudflare", DotPresets.CLOUDFLARE),
+
+    /** A TLS name and 1–4 IP literals typed by the user ([SettingsValues.customDot]). */
+    CUSTOM("custom", null),
+
+    /** In clear to the DNS servers of the Wi-Fi or mobile network (ADR-039): an explicit choice. */
+    NETWORK("network", null),
+    ;
+
+    companion object {
+        /** An unknown or missing key is the default: never a resolver the user did not pick, never clear text. */
+        fun fromKey(key: String?): DnsResolver = entries.firstOrNull { it.key == key } ?: QUAD9
+
+        /** The preset with this resolver, or null for a custom one. */
+        fun presetOf(server: DotServer): DnsResolver? = entries.firstOrNull { it.preset == server }
+    }
+}
 
 /** Key-value storage behind [Settings]; [SharedPreferencesStore] in the app, a map in the tests. */
 interface PreferenceStore {
@@ -44,6 +96,13 @@ interface PreferenceStore {
     fun putBoolean(
         key: String,
         value: Boolean,
+    )
+
+    fun getString(key: String): String?
+
+    fun putString(
+        key: String,
+        value: String,
     )
 
     /** Calls [onChange] after every write; returns the function that unregisters it. */
@@ -71,7 +130,21 @@ class Settings(
                 ),
             foregroundAppsEnabled = store.getBoolean(KEY_FOREGROUND_APPS, false),
             interceptDns = store.getBoolean(KEY_INTERCEPT_DNS, true),
+            dnsResolver = DnsResolver.fromKey(store.getString(KEY_DNS_RESOLVER)),
+            customDot = readCustomDot(),
+            dnsFallback = store.getBoolean(KEY_DNS_FALLBACK, false),
         )
+
+    /**
+     * The saved custom resolver if it is still valid ([DotServer.isValid]).
+     * One value, `name|addr,addr`: name and addresses change together.
+     */
+    private fun readCustomDot(): DotServer? {
+        val saved = store.getString(KEY_CUSTOM_DOT) ?: return null
+        val name = saved.substringBefore(CUSTOM_SEPARATOR)
+        val addrs = saved.substringAfter(CUSTOM_SEPARATOR, "").split(',').filter(String::isNotEmpty)
+        return DotServer(name, addrs).takeIf { DotServer.isValid(it) }
+    }
 
     suspend fun load(): SettingsValues = withContext(io) { current() }
 
@@ -94,11 +167,42 @@ class Settings(
 
     suspend fun setInterceptDns(enabled: Boolean) = withContext(io) { store.putBoolean(KEY_INTERCEPT_DNS, enabled) }
 
+    /**
+     * Chooses a resolver; the running VPN follows at once (`UpdateConfig`).
+     * [DnsResolver.CUSTOM] is chosen only if a valid custom resolver is
+     * saved (otherwise use [setCustomDot]); returns whether it was chosen.
+     */
+    suspend fun setDnsResolver(resolver: DnsResolver): Boolean =
+        withContext(io) {
+            if (resolver == DnsResolver.CUSTOM && readCustomDot() == null) return@withContext false
+            store.putString(KEY_DNS_RESOLVER, resolver.key)
+            true
+        }
+
+    /**
+     * Saves a custom resolver (validated by [DotServer.parse]) and chooses
+     * it. The resolver is written before the choice, in one value, so every
+     * intermediate state read by [values] is a valid configuration.
+     */
+    suspend fun setCustomDot(server: DotServer): Boolean =
+        withContext(io) {
+            if (!DotServer.isValid(server)) return@withContext false
+            store.putString(KEY_CUSTOM_DOT, server.name + CUSTOM_SEPARATOR + server.addrs.joinToString(","))
+            store.putString(KEY_DNS_RESOLVER, DnsResolver.CUSTOM.key)
+            true
+        }
+
+    suspend fun setDnsFallback(enabled: Boolean) = withContext(io) { store.putBoolean(KEY_DNS_FALLBACK, enabled) }
+
     companion object {
         const val FILE_NAME: String = "settings"
         internal const val KEY_RETENTION_DAYS = "retention_days"
         internal const val KEY_FOREGROUND_APPS = "foreground_apps"
         internal const val KEY_INTERCEPT_DNS = "intercept_dns"
+        internal const val KEY_DNS_RESOLVER = "dns_resolver"
+        internal const val KEY_CUSTOM_DOT = "dns_custom"
+        private const val CUSTOM_SEPARATOR = '|'
+        internal const val KEY_DNS_FALLBACK = "dns_fallback"
 
         /** On the app's `SharedPreferences` file [FILE_NAME], opened on first use. */
         fun of(context: Context): Settings {
@@ -131,6 +235,13 @@ class SharedPreferencesStore(
         key: String,
         value: Boolean,
     ) = prefs.edit().putBoolean(key, value).apply()
+
+    override fun getString(key: String): String? = prefs.getString(key, null)
+
+    override fun putString(
+        key: String,
+        value: String,
+    ) = prefs.edit().putString(key, value).apply()
 
     override fun observe(onChange: () -> Unit): () -> Unit {
         // SharedPreferences keeps listeners in a weak map: the strong reference lives in the returned function.

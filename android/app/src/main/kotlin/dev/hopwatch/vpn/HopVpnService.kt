@@ -17,10 +17,13 @@ import dev.hopwatch.R
 import dev.hopwatch.core.data.apps.PackageEvents
 import dev.hopwatch.core.data.context.ScreenMonitor
 import dev.hopwatch.core.data.context.isUsageAccessGranted
+import dev.hopwatch.core.data.settings.SettingsValues
+import dev.hopwatch.core.engine.DnsUpstreamConfig
 import dev.hopwatch.core.engine.EngineClient
 import dev.hopwatch.core.engine.EngineConfig
 import dev.hopwatch.core.engine.EngineConfigUpdate
 import dev.hopwatch.core.engine.EngineState
+import dev.hopwatch.core.engine.EngineStats
 import dev.hopwatch.core.engine.StartResult
 import dev.hopwatch.core.model.SessionEndReason
 import kotlinx.coroutines.CancellationException
@@ -30,8 +33,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -63,6 +69,13 @@ import java.io.PrintWriter
  *   before `OnNetworkChanged`, finding 34). The Private DNS state goes to
  *   the Home ([PrivateDnsState]).
  * - GeoIP (finding 22): the start waits a few seconds for both databases.
+ * - DNS upstream (docs/plans/M1.md, P7c; ADR-051): the start config always
+ *   says how the queries leave (DoT to the chosen resolver by default,
+ *   finding 47); a new choice in Settings goes to the running engine with
+ *   `UpdateConfig`, without restarting the VPN. The resolver's state
+ *   ([DnsUpstreamState]) starts from `Stats().dotState`, then follows
+ *   `dns_upstream`; the status notification changes text only when it
+ *   changes ([StatusDns]).
  */
 class HopVpnService : VpnService() {
     private lateinit var graph: AppGraph
@@ -89,15 +102,23 @@ class HopVpnService : VpnService() {
     // Main thread only: the engine run of this service, once started.
     private var runId: Long? = null
 
+    // Main thread only: the text of the status notification (it changes with the DNS upstream).
+    private var statusDns = StatusDns.NORMAL
+
+    // Main thread only: the StrictNotApplied notice was shown in this session (finding 69).
+    private var privateDnsNoticeShown = false
+
     override fun onCreate() {
         super.onCreate()
         graph = (application as HopWatchApplication).graph
         val connectivity = getSystemService(ConnectivityManager::class.java)
         controller = VpnController(this, connectivity)
         networkMonitor =
-            NetworkMonitor(connectivity, EngineUnderlyingTarget(graph.engineClient)) { privateDns ->
-                graph.dnsStatus.value?.let { graph.setDnsStatus(it.copy(privateDns = privateDns)) }
-            }
+            NetworkMonitor(
+                connectivity,
+                EngineUnderlyingTarget(graph.engineClient, graph.dnsUpstream),
+                ::onPrivateDns,
+            )
         screenMonitor = ScreenMonitor(this, graph.screenState)
         val resolver = graph.appResolver
         packageEvents = PackageEvents(this) { resolver.invalidate() }
@@ -144,6 +165,8 @@ class HopVpnService : VpnService() {
             stopping = true
             networkMonitor.stop()
             graph.setDnsStatus(null)
+            graph.dnsUpstream.clear()
+            graph.notifications.cancelDnsNotices()
             graph.vpnState.set(VpnState.Stopping)
             val client = graph.engineClient
             val state = graph.vpnState
@@ -186,6 +209,7 @@ class HopVpnService : VpnService() {
         )
         writer.println("geo: ${graph.geoDatabases.status.value}")
         writer.println("dns: ${graph.dnsStatus.value?.let(::dumpDns) ?: "off"}")
+        writer.println("dot: ${dumpDot(graph.dnsUpstream.status.value, stats)}")
         with(graph.retention) {
             writer.println("retention: runs=$runs errors=$errors lastRunTs=$lastRunTs last=$lastResult")
         }
@@ -218,6 +242,9 @@ class HopVpnService : VpnService() {
             return
         }
         graph.notifications.cancelError()
+        graph.notifications.cancelDnsNotices()
+        privateDnsNoticeShown = false
+        statusDns = StatusDns.NORMAL
         graph.vpnState.set(VpnState.Starting)
         enterForeground(showStopAction = !isAlwaysOn())
         // Before the engine: the first flow_open already reads the screen state from memory.
@@ -235,6 +262,8 @@ class HopVpnService : VpnService() {
                 debuggable = graph.debuggable,
                 mtu = tun.mtu,
                 echFronts = start.echFronts,
+                // Finding 47: always explicit, DoT to the chosen resolver unless the user chose the network.
+                dns = start.dns,
                 // ADR-039: fakeDns if and only if the TUN announces it; the servers of the network in use.
                 fakeDns = tun.fakeDns,
                 dnsServers = start.underlying?.dnsServers.orEmpty(),
@@ -267,17 +296,28 @@ class HopVpnService : VpnService() {
         // The session row exists even if no flow ever comes (VPN coverage of the snapshot).
         val ingestor = graph.ingestor
         graph.appScope.launch { ingestor.runStarted(runId) }
+        // Before Stats is read: no dns_upstream of this run is lost (DnsUpstreamState.initialState).
+        graph.dnsUpstream.runStarted(runId, start.dns, start.interceptDns)
+        graph.dnsUpstream.initialState(runId, graph.engineClient.stats()?.dotState)
         val alwaysOn = isAlwaysOn()
         graph.vpnState.set(VpnState.On(alwaysOn = alwaysOn, lockdown = isLockdownEnabled()))
-        graph.notifications.showStatus(showStopAction = !alwaysOn)
+        graph.notifications.showStatus(showStopAction = !alwaysOn, dns = statusDns)
         graph.setDnsStatus(
             DnsStatus(
                 intercept = start.interceptDns,
                 privateDns = PrivateDnsState.Unknown,
                 settingsUnreadable = start.settingsUnreadable,
+                customDotInvalid = start.customDotInvalid,
             ),
         )
+        // Once per session (the value does not change while it runs): the user chose DoT and gets clear text.
+        if (start.customDotInvalid) graph.notifications.showCustomDotInvalid()
         networkMonitor.start(scope, initial = start.underlying)
+        // Children of the session: cancelled with it by stopVpn.
+        with(CoroutineScope(currentCoroutineContext())) {
+            launch { followDnsSettings(runId, applied = start.dns) }
+            launch { followDnsStatus() }
+        }
 
         val failure =
             graph.engineClient.state
@@ -296,8 +336,76 @@ class HopVpnService : VpnService() {
     }
 
     /**
+     * A new DNS upstream chosen in Settings goes to the running engine at
+     * once (ADR-051: no VPN restart). A value the engine refuses (it should
+     * not: [dev.hopwatch.core.engine.DotServer.parse] is stricter) leaves the
+     * engine, and what the Home shows, on the previous one.
+     */
+    private suspend fun followDnsSettings(
+        runId: Long,
+        applied: DnsUpstreamConfig,
+    ) {
+        var current = applied
+        try {
+            graph.settings.values
+                .map { it.dnsUpstream() }
+                .distinctUntilChanged()
+                .collect { next ->
+                    if (next == null || next == current) return@collect
+                    // Before UpdateConfig: a dns_upstream of the new resolver may come before it returns.
+                    graph.dnsUpstream.configChanging(runId)
+                    if (graph.engineClient.updateConfig(EngineConfigUpdate.of(next))) {
+                        current = next
+                        graph.dnsUpstream.configApplied(runId, next)
+                    } else {
+                        graph.dnsUpstream.configRejected(runId)
+                        Log.w(TAG, "engine refused the DNS upstream")
+                    }
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "settings unreadable: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** The status notification follows the DoT resolver, only when its variant changes (no periodic update). */
+    private suspend fun followDnsStatus() {
+        graph.dnsUpstream.status
+            .map(StatusDns::of)
+            .distinctUntilChanged()
+            .collect { dns ->
+                if (dns == statusDns) return@collect
+                statusDns = dns
+                val on = graph.vpnState.state.value as? VpnState.On ?: return@collect
+                graph.notifications.showStatus(showStopAction = !on.alwaysOn, dns = dns)
+            }
+    }
+
+    /**
+     * Private DNS of the VPN and of the underlying network, on the main
+     * thread. `StrictNotApplied` replaces the user's explicit choice in
+     * Android with HopWatch's upstream: a notice once per session (finding
+     * 69), not only in the Home.
+     */
+    private fun onPrivateDns(privateDns: PrivateDnsState) {
+        val status = graph.dnsStatus.value ?: return
+        graph.setDnsStatus(status.copy(privateDns = privateDns))
+        if (privateDns is PrivateDnsState.StrictNotApplied && status.intercept && !privateDnsNoticeShown) {
+            privateDnsNoticeShown = true
+            graph.notifications.showPrivateDnsNotApplied(
+                dot =
+                    graph.dnsUpstream.status.value
+                        ?.dot != null,
+            )
+        }
+    }
+
+    /**
      * What the start needs, read concurrently off the main thread:
-     * - "Intercept DNS" (ADR-039 point 9; off if the settings cannot be read);
+     * - "Intercept DNS" (ADR-039 point 9) and the DNS upstream (ADR-051);
+     *   both off, and the upstream `network` (unused without the fake DNS),
+     *   if the settings cannot be read;
      * - the ECH public names of the previous runs (ADR-075; empty after a
      *   short timeout or an error);
      * - the underlying network and its DNS servers, before `establish()`,
@@ -311,12 +419,17 @@ class HopVpnService : VpnService() {
             val geo = async { graph.geoDatabases.awaitReady(GEO_WAIT_MS) }
             val echFronts = async { graph.echFronts.load() }
             val underlying = async(Dispatchers.IO) { networkMonitor.current() }
-            val intercept = async { readInterceptDns() }
-            val interceptSetting = intercept.await()
+            val settings = async { readSettings() }
+            val values = settings.await()
+            // A saved custom resolver that no longer validates (damaged file): no upstream, no interception.
+            val dns = values?.dnsUpstream()
+            val intercept = values?.interceptDns == true
             val inputs =
                 StartInputs(
-                    interceptDns = interceptSetting ?: false,
-                    settingsUnreadable = interceptSetting == null,
+                    interceptDns = intercept && dns != null,
+                    settingsUnreadable = values == null,
+                    customDotInvalid = intercept && dns == null,
+                    dns = dns ?: DnsUpstreamConfig.Network,
                     echFronts = echFronts.await(),
                     underlying = underlying.await(),
                 )
@@ -325,13 +438,13 @@ class HopVpnService : VpnService() {
         }
 
     /**
-     * "Intercept DNS", or null if the settings cannot be read: the session
-     * then runs without interception, as in M0, and the Home says so
-     * (privacy review of P7b, L7).
+     * The settings, or null if they cannot be read: the session then runs
+     * without interception, as in M0, and the Home says so (privacy review
+     * of P7b, L7).
      */
-    private suspend fun readInterceptDns(): Boolean? =
+    private suspend fun readSettings(): SettingsValues? =
         try {
-            graph.settings.load().interceptDns
+            graph.settings.load()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -342,6 +455,8 @@ class HopVpnService : VpnService() {
     private class StartInputs(
         val interceptDns: Boolean,
         val settingsUnreadable: Boolean,
+        val customDotInvalid: Boolean,
+        val dns: DnsUpstreamConfig,
         val echFronts: List<String>,
         val underlying: Underlying?,
     )
@@ -349,13 +464,18 @@ class HopVpnService : VpnService() {
     /** `UpdateConfig` and `OnNetworkChanged` of the running engine (finding 34: in this order, [applyTo]). */
     private class EngineUnderlyingTarget(
         private val client: EngineClient,
+        private val dnsUpstream: DnsUpstreamState,
     ) : UnderlyingTarget {
         override suspend fun setDnsServers(servers: List<String>): Boolean =
             client.updateConfig(EngineConfigUpdate(dnsServers = servers)).also { accepted ->
                 if (!accepted) Log.w(TAG, "engine refused the DNS servers of the network")
             }
 
-        override suspend fun onNetworkChanged() = client.onNetworkChanged()
+        override suspend fun onNetworkChanged() {
+            // Another path to the resolver: its refusals start over (RefusalTracker).
+            dnsUpstream.networkChanged()
+            client.onNetworkChanged()
+        }
     }
 
     /** Before `EngineClient.stop()`: the ingestor ends the session with this reason (default `stop`). */
@@ -387,6 +507,8 @@ class HopVpnService : VpnService() {
         stopping = true
         networkMonitor.stop()
         graph.setDnsStatus(null)
+        graph.dnsUpstream.clear()
+        graph.notifications.cancelDnsNotices()
         stopContextMonitors()
         session?.cancel()
         graph.vpnState.set(VpnState.Stopping)
@@ -416,7 +538,40 @@ class HopVpnService : VpnService() {
                 is PrivateDnsState.StrictNotApplied -> "strict_not_applied"
                 PrivateDnsState.Unknown -> "unknown"
             }
-        return "intercept=${status.intercept} settingsUnreadable=${status.settingsUnreadable} privateDns=$privateDns"
+        return "intercept=${status.intercept} settingsUnreadable=${status.settingsUnreadable} " +
+            "customDotInvalid=${status.customDotInvalid} privateDns=$privateDns"
+    }
+
+    /**
+     * The DoT resolver for `dumpsys`: mode, fallback, health and error
+     * class, and the engine's `dot*` counters. Never its name or addresses.
+     */
+    private fun dumpDot(
+        status: DnsUpstreamStatus?,
+        stats: EngineStats?,
+    ): String {
+        val counters =
+            stats?.let {
+                "dotState=${it.dotState} dotQueries=${it.dotQueries} dotFailures=${it.dotFailures} " +
+                    "dotHandshakes=${it.dotHandshakes} dnsFallbacks=${it.dnsFallbacks}"
+            } ?: "stats=unavailable"
+        val app =
+            status?.let {
+                val mode =
+                    if (it.dot != null) {
+                        "dot"
+                    } else if (it.intercept) {
+                        "network"
+                    } else {
+                        "off"
+                    }
+                val fallback = it.dot?.fallbackToNetwork == true
+                val refusals = graph.dnsUpstream.refusalCounts()
+                "mode=$mode fallback=$fallback health=${it.health} err=${it.error} alert=${it.alert} " +
+                    "refusing=${it.refusing} refusalStreak=${refusals.streak} refusalNames=${refusals.names} " +
+                    "refusalSpanMs=${refusals.spanMs}"
+            } ?: "off"
+        return "$app events=${graph.dnsUpstream.eventCount} $counters"
     }
 
     /** `enabled`/`granted` of `appForeground` (ADR-045), for `dumpsys`; a binder call, on the dump thread. */
@@ -441,7 +596,7 @@ class HopVpnService : VpnService() {
             graph.vpnState.state.value
                 .refreshedFlags(isAlwaysOn(), isLockdownEnabled()) ?: return
         graph.vpnState.set(updated)
-        graph.notifications.showStatus(showStopAction = !updated.alwaysOn)
+        graph.notifications.showStatus(showStopAction = !updated.alwaysOn, dns = statusDns)
     }
 
     /** Always-on is set, so the Stop was not followed (ADR-038): the Home says why. */
@@ -468,7 +623,7 @@ class HopVpnService : VpnService() {
      * bound by the system, without our notification.
      */
     private fun enterForeground(showStopAction: Boolean) {
-        val notification = graph.notifications.status(showStopAction)
+        val notification = graph.notifications.status(showStopAction, statusDns)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(

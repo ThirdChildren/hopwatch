@@ -29,6 +29,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import dev.hopwatch.R
+import dev.hopwatch.core.data.settings.DnsResolver
 import dev.hopwatch.ui.home.GeoSummary
 import dev.hopwatch.ui.home.GeoSummaryText
 import dev.hopwatch.ui.theme.HopWatchTheme
@@ -119,6 +120,7 @@ fun AboutScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     geo: GeoSummary = GeoSummary.Loading,
+    ownDns: OwnDns = OwnDns.Loading,
 ) {
     Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
         Column(
@@ -137,7 +139,9 @@ fun AboutScreen(
                 style = MaterialTheme.typography.headlineMedium,
                 modifier = Modifier.semantics { heading() },
             )
-            sections.forEach { SectionCard(it) }
+            SectionCard(sections.first())
+            OwnConnectionsCard(ownDns)
+            sections.drop(1).forEach { SectionCard(it) }
             GeoCard(geo)
         }
     }
@@ -159,6 +163,90 @@ private fun SectionCard(section: Section) {
         }
     }
 }
+
+/**
+ * The connections HopWatch opens on its own behalf (finding 48, CLAUDE.md
+ * golden rule 1): they are not flows of an app, so the connection list
+ * never shows them. The DNS line follows the settings, with the resolver's
+ * name and, for a preset, its privacy policy.
+ */
+@Composable
+private fun OwnConnectionsCard(dns: OwnDns) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.about_own_title),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(text = stringResource(R.string.about_own_text), style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = stringResource(R.string.list_item, stringResource(R.string.about_own_forward)),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                text = stringResource(R.string.list_item, ownDnsText(dns)),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (dns is OwnDns.Dot) {
+                val policy =
+                    when (dns.preset) {
+                        DnsResolver.QUAD9, DnsResolver.QUAD9_UNFILTERED -> {
+                            R.string.settings_dns_privacy_quad9 to R.string.url_privacy_quad9
+                        }
+
+                        DnsResolver.CLOUDFLARE -> {
+                            R.string.settings_dns_privacy_cloudflare to R.string.url_privacy_cloudflare
+                        }
+
+                        else -> {
+                            null
+                        }
+                    }
+                policy?.let { (label, url) -> LinkText(label = stringResource(label), url = stringResource(url)) }
+            }
+            Text(
+                text = stringResource(R.string.list_item, stringResource(R.string.about_own_nothing_else)),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ownDnsText(dns: OwnDns): String =
+    when (dns) {
+        OwnDns.Loading -> {
+            stringResource(R.string.about_own_dns_loading)
+        }
+
+        OwnDns.NotIntercepted -> {
+            stringResource(R.string.about_own_dns_off)
+        }
+
+        OwnDns.CustomInvalid -> {
+            stringResource(R.string.about_own_dns_custom_invalid)
+        }
+
+        OwnDns.Network -> {
+            stringResource(R.string.about_own_dns_network)
+        }
+
+        is OwnDns.Dot -> {
+            val label =
+                when (dns.preset) {
+                    DnsResolver.QUAD9 -> stringResource(R.string.settings_dns_quad9)
+                    DnsResolver.QUAD9_UNFILTERED -> stringResource(R.string.settings_dns_quad9_unfiltered)
+                    DnsResolver.CLOUDFLARE -> stringResource(R.string.settings_dns_cloudflare)
+                    else -> stringResource(R.string.settings_dns_custom)
+                }
+            val dot = stringResource(R.string.about_own_dns_dot, dns.name, label)
+            if (dns.fallback) dot + " " + stringResource(R.string.about_own_dns_fallback) else dot
+        }
+    }
 
 /** The GeoIP databases of this build, with their release months (P7b, finding 26). */
 @Composable
@@ -201,7 +289,7 @@ private fun CreditBlock(credit: Credit) {
 }
 
 @Composable
-private fun LinkText(
+internal fun LinkText(
     label: String,
     url: String,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
@@ -223,6 +311,10 @@ private fun LinkText(
 @Composable
 private fun AboutScreenPreview() {
     HopWatchTheme(dynamicColor = false) {
-        AboutScreen(onBack = {}, geo = GeoSummary.Ready(countryMonth = "2026-12", asnMonth = "2026-12"))
+        AboutScreen(
+            onBack = {},
+            geo = GeoSummary.Ready(countryMonth = "2026-12", asnMonth = "2026-12"),
+            ownDns = OwnDns.Dot(name = "dns.quad9.net", preset = DnsResolver.QUAD9, fallback = false),
+        )
     }
 }

@@ -32,9 +32,13 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.hopwatch.R
+import dev.hopwatch.core.engine.DnsUpstreamConfig
 import dev.hopwatch.core.engine.EngineErrorCode
 import dev.hopwatch.ui.theme.HopWatchTheme
 import dev.hopwatch.vpn.DnsStatus
+import dev.hopwatch.vpn.DnsUpstreamAlert
+import dev.hopwatch.vpn.DnsUpstreamStatus
+import dev.hopwatch.vpn.DotHealth
 import dev.hopwatch.vpn.PrivateDnsState
 import dev.hopwatch.vpn.VpnError
 import dev.hopwatch.vpn.VpnState
@@ -63,6 +67,7 @@ fun HomeRoute(
                 onOpenAppSettings = viewModel::onOpenAppSettingsClicked,
                 onOpenVpnSettings = viewModel::onOpenVpnSettingsClicked,
                 onLocalNetworkRationaleAnswered = viewModel::onLocalNetworkRationaleAnswered,
+                onUseNetworkDns = viewModel::onUseNetworkDnsClicked,
                 onOpenAbout = onOpenAbout,
                 onOpenSettings = onOpenSettings,
                 onOpenConnections = onOpenConnections,
@@ -79,6 +84,8 @@ data class HomeActions(
     val onOpenAppSettings: () -> Unit = {},
     val onOpenVpnSettings: () -> Unit = {},
     val onLocalNetworkRationaleAnswered: (proceed: Boolean) -> Unit = {},
+    /** "Use the network DNS" on the DoT error card ("Change resolver" opens Settings). */
+    val onUseNetworkDns: () -> Unit = {},
     val onOpenAbout: () -> Unit = {},
     val onOpenSettings: () -> Unit = {},
     val onOpenConnections: () -> Unit = {},
@@ -111,8 +118,9 @@ fun HomeScreen(
                 style = MaterialTheme.typography.bodyLarge,
             )
             VpnCard(state = state, actions = actions)
+            state.dnsAlert?.let { DnsAlertCard(alert = it, state = state, actions = actions) }
             state.stats?.let { StatsCard(stats = it) }
-            state.dns?.let { DnsCard(status = it) }
+            state.dns?.let { DnsCard(status = it, state = state) }
             OutlinedButton(onClick = actions.onOpenConnections, modifier = Modifier.fillMaxWidth()) {
                 Text(text = stringResource(R.string.home_connections))
             }
@@ -247,7 +255,15 @@ private fun Note(
     @StringRes text: Int,
     color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
-    Text(text = stringResource(text), style = MaterialTheme.typography.bodySmall, color = color)
+    Note(stringResource(text), color)
+}
+
+@Composable
+private fun Note(
+    text: String,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    Text(text = text, style = MaterialTheme.typography.bodySmall, color = color)
 }
 
 @Composable
@@ -361,45 +377,81 @@ private fun EngineCard(status: EngineStatus) {
 }
 
 /**
- * Interception and Private DNS of the running VPN (ADR-039 point 7). With
- * "Intercept DNS" on and Private DNS off or automatic, the names are seen and
- * leave in clear to the DNS servers of the network (P7b; DoT comes with P7c).
+ * Interception, Private DNS and the DNS upstream of the running VPN
+ * (ADR-039 point 7, ADR-051). Every text that says where the names go has
+ * a DoT variant (encrypted to the chosen resolver) and a clear-text one
+ * ("DNS of the network", or nothing known yet: never a promise of
+ * encryption; finding 68).
  */
 @Composable
-private fun DnsCard(status: DnsStatus) {
+private fun DnsCard(
+    status: DnsStatus,
+    state: HomeUiState,
+) {
     SectionCard(title = R.string.home_dns_title) {
-        val normal = MaterialTheme.colorScheme.onSurface
+        val resolver = state.dnsResolverName
         val serverName =
             when (val privateDns = status.privateDns) {
                 is PrivateDnsState.Strict -> privateDns.serverName
                 is PrivateDnsState.StrictNotApplied -> privateDns.serverName
                 else -> ""
             }
-        val (text, color) =
-            when (DnsNote.of(status)) {
-                DnsNote.SETTINGS_UNREADABLE -> {
-                    stringResource(R.string.home_dns_settings_unreadable) to MaterialTheme.colorScheme.error
+        val cardText = state.dnsCardText ?: DnsCardText.of(DnsNote.of(status), dot = resolver != null)
+        val text =
+            when (cardText) {
+                DnsCardText.SETTINGS_UNREADABLE -> {
+                    stringResource(R.string.home_dns_settings_unreadable)
                 }
 
-                DnsNote.INTERCEPT_OFF -> {
-                    stringResource(R.string.home_dns_intercept_off) to normal
+                DnsCardText.CUSTOM_INVALID -> {
+                    stringResource(R.string.home_dns_custom_invalid)
                 }
 
-                DnsNote.READING -> {
-                    stringResource(R.string.home_dns_unknown) to normal
+                DnsCardText.INTERCEPT_OFF -> {
+                    stringResource(R.string.home_dns_intercept_off)
                 }
 
-                DnsNote.VISIBLE -> {
-                    stringResource(R.string.home_dns_visible) to normal
+                DnsCardText.READING_DOT -> {
+                    stringResource(R.string.home_dns_unknown_dot, resolver.orEmpty())
                 }
 
-                DnsNote.STRICT -> {
-                    stringResource(R.string.home_dns_strict, serverName) to normal
+                DnsCardText.READING_NETWORK -> {
+                    stringResource(R.string.home_dns_unknown)
                 }
 
-                DnsNote.STRICT_NOT_APPLIED -> {
-                    stringResource(R.string.home_dns_strict_not_applied, serverName) to MaterialTheme.colorScheme.error
+                DnsCardText.VISIBLE_DOT -> {
+                    stringResource(R.string.home_dns_visible_dot, resolver.orEmpty())
                 }
+
+                DnsCardText.VISIBLE_NETWORK -> {
+                    stringResource(R.string.home_dns_visible)
+                }
+
+                DnsCardText.STRICT_DOT -> {
+                    stringResource(R.string.home_dns_strict_dot, serverName, resolver.orEmpty())
+                }
+
+                DnsCardText.STRICT_NETWORK -> {
+                    stringResource(R.string.home_dns_strict, serverName)
+                }
+
+                DnsCardText.STRICT_NOT_APPLIED_DOT -> {
+                    stringResource(R.string.home_dns_strict_not_applied_dot, serverName, resolver.orEmpty())
+                }
+
+                DnsCardText.STRICT_NOT_APPLIED_NETWORK -> {
+                    stringResource(R.string.home_dns_strict_not_applied, serverName)
+                }
+            }
+        val color =
+            when (cardText) {
+                DnsCardText.SETTINGS_UNREADABLE,
+                DnsCardText.CUSTOM_INVALID,
+                DnsCardText.STRICT_NOT_APPLIED_DOT,
+                DnsCardText.STRICT_NOT_APPLIED_NETWORK,
+                -> MaterialTheme.colorScheme.error
+
+                else -> MaterialTheme.colorScheme.onSurface
             }
         Text(
             text = text,
@@ -407,8 +459,107 @@ private fun DnsCard(status: DnsStatus) {
             color = color,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
+        if (resolver != null && state.dnsFallbackOn) {
+            Note(stringResource(R.string.home_dns_fallback_on, resolver))
+        }
     }
 }
+
+/**
+ * DoT is failing (ADR-051 point 4): without fallback the apps resolve
+ * nothing, an error that stays until the resolver answers again; with the
+ * fallback the names are leaving in clear. Both name the cause and offer a
+ * way out.
+ */
+@Composable
+private fun DnsAlertCard(
+    alert: DnsUpstreamAlert,
+    state: HomeUiState,
+    actions: HomeActions,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors =
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val resolver = state.dnsResolverName.orEmpty()
+            val cause = stringResource(causeText(state.dnsErrorCause))
+            val refusing = alert == DnsUpstreamAlert.REFUSING
+            Text(
+                text =
+                    stringResource(
+                        if (refusing) R.string.home_dns_refusing_title else R.string.home_dns_error_title,
+                    ),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() },
+            )
+            val text =
+                when (alert) {
+                    DnsUpstreamAlert.FAILING -> {
+                        stringResource(R.string.home_dns_error_text, resolver, cause)
+                    }
+
+                    DnsUpstreamAlert.FALLBACK_IN_USE -> {
+                        stringResource(
+                            R.string.home_dns_fallback_in_use_text,
+                            resolver,
+                            cause,
+                        )
+                    }
+
+                    DnsUpstreamAlert.REFUSING -> {
+                        stringResource(R.string.home_dns_refusing_text, resolver)
+                    }
+                }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            if (alert == DnsUpstreamAlert.FAILING) {
+                Text(text = stringResource(R.string.home_dns_error_captive), style = MaterialTheme.typography.bodySmall)
+            }
+            if (refusing && state.dnsFallbackOn) {
+                Text(
+                    text = stringResource(R.string.home_dns_refusing_fallback),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Button(onClick = actions.onOpenSettings) {
+                Text(text = stringResource(R.string.home_dns_error_change))
+            }
+            if (alert == DnsUpstreamAlert.FAILING || refusing) {
+                OutlinedButton(onClick = actions.onUseNetworkDns) {
+                    Text(text = stringResource(R.string.home_dns_error_use_network))
+                }
+                Text(
+                    text = stringResource(R.string.home_dns_use_network_note),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@StringRes
+private fun causeText(cause: DotErrorCause): Int =
+    when (cause) {
+        DotErrorCause.TLS_VERIFY -> R.string.home_dns_cause_tls_verify
+        DotErrorCause.TLS_HANDSHAKE -> R.string.home_dns_cause_tls_handshake
+        DotErrorCause.TIMEOUT -> R.string.home_dns_cause_timeout
+        DotErrorCause.REFUSED -> R.string.home_dns_cause_refused
+        DotErrorCause.UNREACHABLE -> R.string.home_dns_cause_unreachable
+        DotErrorCause.PERMISSION -> R.string.home_dns_cause_permission
+        DotErrorCause.PROTECT -> R.string.home_dns_cause_protect
+        DotErrorCause.OTHER -> R.string.home_dns_cause_other
+    }
 
 /** State of the GeoIP databases and what their country means (finding 26). */
 @Composable
@@ -459,6 +610,13 @@ private fun HomeScreenOnPreview() {
                     vpn = VpnState.On(alwaysOn = true, lockdown = true, stopIgnored = true),
                     debugBuild = true,
                     dns = DnsStatus(intercept = true, privateDns = PrivateDnsState.StrictNotApplied("dns.example")),
+                    dnsUpstream =
+                        DnsUpstreamStatus(
+                            config = DnsUpstreamConfig.DEFAULT,
+                            intercept = true,
+                            health = DotHealth.FAILING,
+                            error = "timeout",
+                        ),
                     geo = GeoSummary.Ready(countryMonth = "2026-12", asnMonth = "2026-12"),
                     stats =
                         HomeStats(

@@ -353,6 +353,13 @@ class SnapshotRepositoryTest {
             value: Boolean,
         ) = Unit
 
+        override fun getString(key: String): String? = null
+
+        override fun putString(
+            key: String,
+            value: String,
+        ) = Unit
+
         override fun observe(onChange: () -> Unit): () -> Unit = {}
     }
 

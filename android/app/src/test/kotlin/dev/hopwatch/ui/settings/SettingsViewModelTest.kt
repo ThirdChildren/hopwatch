@@ -4,8 +4,11 @@ package dev.hopwatch.ui.settings
 import app.cash.turbine.test
 import dev.hopwatch.core.data.erase.EraseResult
 import dev.hopwatch.core.data.erase.EraseSummary
+import dev.hopwatch.core.data.settings.DnsResolver
 import dev.hopwatch.core.data.settings.PreferenceStore
 import dev.hopwatch.core.data.settings.Settings
+import dev.hopwatch.core.engine.DotServer
+import dev.hopwatch.core.engine.DotServerError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -163,6 +166,141 @@ class SettingsViewModelTest {
         }
 
     @Test
+    fun dnsDefaultsAreDotToQuad9WithoutFallback() =
+        runTest(dispatcher) {
+            val state = settled(viewModel())
+
+            assertEquals(DnsResolver.QUAD9, state.dnsResolver)
+            assertEquals("dns.quad9.net", state.dotResolverName)
+            assertFalse(state.dnsFallback)
+            assertTrue(state.showFallback)
+            assertFalse(state.customEditing)
+        }
+
+    @Test
+    fun aPresetIsSavedAtOnce() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            vm.uiState.test {
+                advanceUntilIdle()
+                vm.onDnsResolverSelected(DnsResolver.CLOUDFLARE)
+                advanceUntilIdle()
+                assertEquals("one.one.one.one", expectMostRecentItem().dotResolverName)
+                assertEquals("cloudflare", store.strings["dns_resolver"])
+
+                vm.onDnsResolverSelected(DnsResolver.NETWORK)
+                advanceUntilIdle()
+                val network = expectMostRecentItem()
+                // In clear: no resolver name, no fallback switch.
+                assertNull(network.dotResolverName)
+                assertFalse(network.showFallback)
+            }
+        }
+
+    @Test
+    fun customWithoutASavedResolverOnlyOpensTheForm() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            vm.uiState.test {
+                advanceUntilIdle()
+                vm.onDnsResolverSelected(DnsResolver.CUSTOM)
+                advanceUntilIdle()
+                val editing = expectMostRecentItem()
+                assertTrue(editing.customEditing)
+                assertEquals(DnsResolver.QUAD9, editing.dnsResolver)
+                assertNull(store.strings["dns_resolver"])
+
+                // Invalid input is never saved, and says why.
+                vm.onCustomNameChanged("dns.example.org")
+                vm.onCustomAddressesChanged("127.0.0.1")
+                vm.onCustomSaved()
+                advanceUntilIdle()
+                assertEquals(DotServerError.ADDRESS_NOT_ALLOWED, expectMostRecentItem().customError)
+                assertNull(store.strings["dns_custom"])
+                // Typing again clears the error.
+                vm.onCustomAddressesChanged("192.0.2.53, 2001:db8::53")
+                advanceUntilIdle()
+                assertNull(expectMostRecentItem().customError)
+
+                vm.onCustomSaved()
+                advanceUntilIdle()
+                val saved = expectMostRecentItem()
+                assertEquals(DnsResolver.CUSTOM, saved.dnsResolver)
+                assertEquals(DotServer("dns.example.org", listOf("192.0.2.53", "2001:db8::53")), saved.customDot)
+                assertEquals("dns.example.org", saved.dotResolverName)
+                assertFalse(saved.customEditing)
+                assertTrue(saved.showCustomSummary)
+            }
+        }
+
+    @Test
+    fun aSavedCustomResolverIsChosenAgainAndEditedWithItsValues() =
+        runTest(dispatcher) {
+            store.strings["dns_custom"] = "dns.example.org|192.0.2.53"
+            val vm = viewModel()
+            vm.uiState.test {
+                advanceUntilIdle()
+                vm.onDnsResolverSelected(DnsResolver.CUSTOM)
+                advanceUntilIdle()
+                assertEquals(DnsResolver.CUSTOM, expectMostRecentItem().dnsResolver)
+
+                vm.onCustomEdit()
+                advanceUntilIdle()
+                assertTrue(expectMostRecentItem().customEditing)
+                assertEquals("dns.example.org", vm.customName)
+                assertEquals("192.0.2.53", vm.customAddresses)
+                vm.onCustomNameChanged("bad name")
+                vm.onCustomSaved()
+                advanceUntilIdle()
+                assertEquals(DotServerError.NAME, expectMostRecentItem().customError)
+                vm.onCustomCancelled()
+                advanceUntilIdle()
+                val closed = expectMostRecentItem()
+                assertFalse(closed.customEditing)
+                assertNull(closed.customError)
+                assertEquals("dns.example.org|192.0.2.53", store.strings["dns_custom"])
+            }
+        }
+
+    @Test
+    fun aDamagedCustomResolverOpensTheFormWithItsError() =
+        runTest(dispatcher) {
+            // Privacy review of P7c: no "in clear" text, the form open instead.
+            store.strings["dns_resolver"] = "custom"
+            store.strings["dns_custom"] = "dns.example.org|127.0.0.1"
+            val vm = viewModel()
+            vm.uiState.test {
+                advanceUntilIdle()
+                val state = expectMostRecentItem()
+                assertTrue(state.customSavedInvalid)
+                assertTrue(state.showCustomForm)
+                assertFalse(state.customEditing)
+                assertNull(state.dotResolverName)
+                assertFalse(state.showFallback)
+
+                vm.onCustomNameChanged("dns.example.org")
+                vm.onCustomAddressesChanged("192.0.2.53")
+                vm.onCustomSaved()
+                advanceUntilIdle()
+                val saved = expectMostRecentItem()
+                assertFalse(saved.customSavedInvalid)
+                assertFalse(saved.showCustomForm)
+                assertEquals("dns.example.org", saved.dotResolverName)
+            }
+        }
+
+    @Test
+    fun fallbackIsSaved() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            vm.onDnsFallbackToggled(true)
+            advanceUntilIdle()
+
+            assertEquals(true, store.booleans["dns_fallback"])
+            assertTrue(settled(vm).dnsFallback)
+        }
+
+    @Test
     fun unreadableSizeIsShownAsUnknown() =
         runTest(dispatcher) {
             val vm =
@@ -311,6 +449,7 @@ class SettingsViewModelTest {
     private class MemoryStore : PreferenceStore {
         val ints = HashMap<String, Int>()
         val booleans = HashMap<String, Boolean>()
+        val strings = HashMap<String, String>()
         private val listeners = mutableListOf<() -> Unit>()
 
         override fun getInt(
@@ -336,6 +475,16 @@ class SettingsViewModelTest {
             value: Boolean,
         ) {
             booleans[key] = value
+            listeners.toList().forEach { it() }
+        }
+
+        override fun getString(key: String): String? = strings[key]
+
+        override fun putString(
+            key: String,
+            value: String,
+        ) {
+            strings[key] = value
             listeners.toList().forEach { it() }
         }
 

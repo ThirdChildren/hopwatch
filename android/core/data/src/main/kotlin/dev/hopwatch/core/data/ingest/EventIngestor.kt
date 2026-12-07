@@ -14,6 +14,7 @@ import dev.hopwatch.core.data.ech.EchFronts
 import dev.hopwatch.core.data.retention.Retention
 import dev.hopwatch.core.data.session.SessionTracker
 import dev.hopwatch.core.engine.DnsEvent
+import dev.hopwatch.core.engine.DnsUpstreamEvent
 import dev.hopwatch.core.engine.EngineError
 import dev.hopwatch.core.engine.EngineEvent
 import dev.hopwatch.core.engine.EngineEventConsumer
@@ -389,6 +390,11 @@ class EventIngestor(
 
             is EventsDropped -> {
                 droppedByEngine.addAndGet(event.n)
+            }
+
+            is DnsUpstreamEvent -> {
+                // State of the DoT resolver: shown by the app (DnsUpstreamState), not stored.
+                Unit
             }
 
             is EngineError -> {

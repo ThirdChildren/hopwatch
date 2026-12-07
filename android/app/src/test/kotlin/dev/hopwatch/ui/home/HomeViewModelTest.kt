@@ -2,6 +2,11 @@
 package dev.hopwatch.ui.home
 
 import app.cash.turbine.test
+import dev.hopwatch.core.data.settings.DnsResolver
+import dev.hopwatch.core.data.settings.SettingsValues
+import dev.hopwatch.core.engine.DnsUpstreamConfig
+import dev.hopwatch.core.engine.DotPresets
+import dev.hopwatch.core.engine.DotServer
 import dev.hopwatch.core.engine.EngineBinding
 import dev.hopwatch.core.engine.EngineController
 import dev.hopwatch.core.engine.EngineErrorCode
@@ -10,7 +15,11 @@ import dev.hopwatch.core.engine.EngineException
 import dev.hopwatch.core.engine.EngineStats
 import dev.hopwatch.geo.GeoDbState
 import dev.hopwatch.geo.GeoStatus
+import dev.hopwatch.ui.about.OwnDns
 import dev.hopwatch.vpn.DnsStatus
+import dev.hopwatch.vpn.DnsUpstreamAlert
+import dev.hopwatch.vpn.DnsUpstreamStatus
+import dev.hopwatch.vpn.DotHealth
 import dev.hopwatch.vpn.PrivateDnsState
 import dev.hopwatch.vpn.VpnError
 import dev.hopwatch.vpn.VpnState
@@ -49,6 +58,9 @@ class HomeViewModelTest {
     private val ready = EngineStatus.Ready(engineVersion = "engine/0.2.0+api.2")
     private val dnsStatus = MutableStateFlow<DnsStatus?>(null)
     private val geoStatus = MutableStateFlow(GeoStatus())
+    private val dnsUpstream = MutableStateFlow<DnsUpstreamStatus?>(null)
+    private val settingsValues = MutableStateFlow(SettingsValues())
+    private var useNetworkDnsCalls = 0
 
     @Before
     fun setUp() {
@@ -80,6 +92,9 @@ class HomeViewModelTest {
         debugBuild = debugBuild,
         dnsStatus = dnsStatus,
         geoStatus = geoStatus,
+        dnsUpstream = dnsUpstream,
+        settingsValues = settingsValues,
+        useNetworkDns = { useNetworkDnsCalls++ },
         ioDispatcher = dispatcher,
         computeDispatcher = dispatcher,
     )
@@ -711,6 +726,179 @@ class HomeViewModelTest {
             }
             assertFalse(currentState(vm).localNetworkRationale)
         }
+
+    private val quad9 = DnsUpstreamConfig.Dot(DotPresets.QUAD9)
+    private val visible = DnsStatus(intercept = true, privateDns = PrivateDnsState.OffOrOpportunistic)
+
+    private fun TestScope.onWithDns(
+        upstream: DnsUpstreamStatus?,
+        dns: DnsStatus = visible,
+    ): HomeViewModel {
+        vpnState.value = VpnState.On(alwaysOn = false, lockdown = false)
+        dnsStatus.value = dns
+        dnsUpstream.value = upstream
+        val vm = viewModel()
+        advanceUntilIdle()
+        return vm
+    }
+
+    @Test
+    fun workingDotShowsNoAlert() =
+        runTest(dispatcher) {
+            // Finding 47: idle and ok both mean working.
+            val state = currentState(onWithDns(DnsUpstreamStatus(quad9, true, DotHealth.WORKING)))
+
+            assertNull(state.dnsAlert)
+            assertEquals("dns.quad9.net", state.dnsResolverName)
+            assertEquals(DnsCardText.VISIBLE_DOT, state.dnsCardText)
+            assertFalse(state.dnsFallbackOn)
+        }
+
+    @Test
+    fun failingDotWithoutFallbackIsAnErrorCardWithItsCause() =
+        runTest(dispatcher) {
+            val vm = onWithDns(DnsUpstreamStatus(quad9, true, DotHealth.FAILING, "tls_verify"))
+            val state = currentState(vm)
+
+            assertEquals(DnsUpstreamAlert.FAILING, state.dnsAlert)
+            assertEquals(DotErrorCause.TLS_VERIFY, state.dnsErrorCause)
+
+            // "Use the network DNS": an explicit choice, written to the settings.
+            vm.onUseNetworkDnsClicked()
+            advanceUntilIdle()
+            assertEquals(1, useNetworkDnsCalls)
+        }
+
+    @Test
+    fun theErrorCardFollowsTheEngine() =
+        runTest(dispatcher) {
+            val vm = onWithDns(DnsUpstreamStatus(quad9, true, DotHealth.WORKING))
+            vm.uiState.test {
+                assertNull(expectMostRecentItem().dnsAlert)
+                dnsUpstream.value = DnsUpstreamStatus(quad9, true, DotHealth.FAILING, "timeout")
+                runCurrent()
+                assertEquals(DnsUpstreamAlert.FAILING, expectMostRecentItem().dnsAlert)
+                dnsUpstream.value = DnsUpstreamStatus(quad9, true, DotHealth.WORKING)
+                runCurrent()
+                assertNull(expectMostRecentItem().dnsAlert)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun fallbackInUseIsANote() =
+        runTest(dispatcher) {
+            val fallback = quad9.copy(fallbackToNetwork = true)
+            val state = currentState(onWithDns(DnsUpstreamStatus(fallback, true, DotHealth.FAILING, "refused")))
+
+            assertEquals(DnsUpstreamAlert.FALLBACK_IN_USE, state.dnsAlert)
+            assertTrue(state.dnsFallbackOn)
+            assertEquals(DotErrorCause.REFUSED, state.dnsErrorCause)
+        }
+
+    @Test
+    fun aRefusingResolverIsAnErrorCardWithTheSameActions() =
+        runTest(dispatcher) {
+            // The resolver answers REFUSED to everything: the engine says ok, the Home says it does not work.
+            val vm = onWithDns(DnsUpstreamStatus(quad9, true, DotHealth.WORKING, refusing = true))
+
+            assertEquals(DnsUpstreamAlert.REFUSING, currentState(vm).dnsAlert)
+            vm.onUseNetworkDnsClicked()
+            advanceUntilIdle()
+            assertEquals(1, useNetworkDnsCalls)
+        }
+
+    @Test
+    fun useNetworkDnsIsIgnoredWithoutAnError() =
+        runTest(dispatcher) {
+            val vm = onWithDns(DnsUpstreamStatus(quad9, true, DotHealth.WORKING))
+
+            vm.onUseNetworkDnsClicked()
+            advanceUntilIdle()
+
+            assertEquals(0, useNetworkDnsCalls)
+        }
+
+    @Test
+    fun cardTextsSayWhereTheNamesGo() =
+        runTest(dispatcher) {
+            // Finding 68: with DoT no text says "in clear"; in clear (or unknown) none promises encryption.
+            val dot = DnsUpstreamStatus(quad9, true, DotHealth.WORKING)
+            val network = DnsUpstreamStatus(DnsUpstreamConfig.Network, true, DotHealth.OFF)
+            val strict = visible.copy(privateDns = PrivateDnsState.Strict("dns.example"))
+            val notApplied = visible.copy(privateDns = PrivateDnsState.StrictNotApplied("dns.example"))
+            val reading = visible.copy(privateDns = PrivateDnsState.Unknown)
+            val cases =
+                listOf(
+                    Triple(visible, dot, DnsCardText.VISIBLE_DOT),
+                    Triple(visible, network, DnsCardText.VISIBLE_NETWORK),
+                    Triple(visible, null, DnsCardText.VISIBLE_NETWORK),
+                    Triple(strict, dot, DnsCardText.STRICT_DOT),
+                    Triple(strict, network, DnsCardText.STRICT_NETWORK),
+                    Triple(notApplied, dot, DnsCardText.STRICT_NOT_APPLIED_DOT),
+                    Triple(notApplied, network, DnsCardText.STRICT_NOT_APPLIED_NETWORK),
+                    Triple(reading, dot, DnsCardText.READING_DOT),
+                    Triple(reading, network, DnsCardText.READING_NETWORK),
+                    Triple(visible.copy(intercept = false), dot.copy(intercept = false), DnsCardText.INTERCEPT_OFF),
+                    Triple(visible.copy(settingsUnreadable = true), null, DnsCardText.SETTINGS_UNREADABLE),
+                    // Privacy review of P7c: never "in clear by your choice" when the saved custom is damaged.
+                    Triple(
+                        visible.copy(intercept = false, customDotInvalid = true),
+                        DnsUpstreamStatus(DnsUpstreamConfig.Network, false, DotHealth.OFF),
+                        DnsCardText.CUSTOM_INVALID,
+                    ),
+                )
+            for ((dns, upstream, text) in cases) {
+                assertEquals("$dns $upstream", text, currentState(onWithDns(upstream, dns)).dnsCardText)
+            }
+        }
+
+    @Test
+    fun dnsUpstreamIsShownOnlyWhileTheVpnIsOn() =
+        runTest(dispatcher) {
+            dnsUpstream.value = DnsUpstreamStatus(quad9, true, DotHealth.FAILING, "timeout")
+            val state = currentState(viewModel())
+
+            assertNull(state.dnsUpstream)
+            assertNull(state.dnsAlert)
+        }
+
+    @Test
+    fun ownDnsConnectionsFollowTheSettings() =
+        runTest(dispatcher) {
+            // Finding 48: Informazioni lists the DoT connections with the resolver's name.
+            val vm = viewModel()
+            vm.ownDns.test {
+                assertEquals(OwnDns.Loading, awaitItem())
+                assertEquals(OwnDns.Dot("dns.quad9.net", DnsResolver.QUAD9, fallback = false), awaitItem())
+                settingsValues.value = SettingsValues(dnsResolver = DnsResolver.CLOUDFLARE, dnsFallback = true)
+                assertEquals(OwnDns.Dot("one.one.one.one", DnsResolver.CLOUDFLARE, fallback = true), awaitItem())
+                val custom = DotServer("dns.example.org", listOf("192.0.2.53"))
+                settingsValues.value = SettingsValues(dnsResolver = DnsResolver.CUSTOM, customDot = custom)
+                assertEquals(OwnDns.Dot("dns.example.org", null, fallback = false), awaitItem())
+                settingsValues.value = SettingsValues(dnsResolver = DnsResolver.NETWORK)
+                assertEquals(OwnDns.Network, awaitItem())
+                settingsValues.value = SettingsValues(interceptDns = false)
+                assertEquals(OwnDns.NotIntercepted, awaitItem())
+                // A damaged custom resolver: the VPN starts without interception, and says why.
+                settingsValues.value = SettingsValues(dnsResolver = DnsResolver.CUSTOM)
+                assertEquals(OwnDns.CustomInvalid, awaitItem())
+                settingsValues.value = SettingsValues(dnsResolver = DnsResolver.CUSTOM, interceptDns = false)
+                assertEquals(OwnDns.NotIntercepted, awaitItem())
+            }
+        }
+
+    @Test
+    fun dotErrorCauses() {
+        assertEquals(DotErrorCause.TLS_HANDSHAKE, DotErrorCause.of("tls_handshake"))
+        assertEquals(DotErrorCause.TIMEOUT, DotErrorCause.of("timeout"))
+        assertEquals(DotErrorCause.UNREACHABLE, DotErrorCause.of("unreachable"))
+        assertEquals(DotErrorCause.PERMISSION, DotErrorCause.of("permission"))
+        assertEquals(DotErrorCause.PROTECT, DotErrorCause.of("protect"))
+        assertEquals(DotErrorCause.OTHER, DotErrorCause.of("other"))
+        assertEquals(DotErrorCause.OTHER, DotErrorCause.of("quantum"))
+        assertEquals(DotErrorCause.OTHER, DotErrorCause.of(null))
+    }
 
     private fun TestScope.currentState(vm: HomeViewModel): HomeUiState {
         var state: HomeUiState? = null

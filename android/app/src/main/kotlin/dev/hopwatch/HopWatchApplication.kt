@@ -56,6 +56,7 @@ import dev.hopwatch.geo.GeoDatabases
 import dev.hopwatch.geo.GeoEngine
 import dev.hopwatch.ui.settings.isActive
 import dev.hopwatch.vpn.DnsStatus
+import dev.hopwatch.vpn.DnsUpstreamState
 import dev.hopwatch.vpn.VpnNotifications
 import dev.hopwatch.vpn.VpnState
 import dev.hopwatch.vpn.VpnStateHolder
@@ -176,7 +177,11 @@ class AppGraph(
     /** The usage access grant may have changed in the system settings: read it again at the next flush. */
     fun recheckUsageAccess() = foregroundApps.recheckGrant()
 
-    val engineClient: EngineClient = EngineClient(GomobileEngineBinding, appScope, ingestor)
+    /** The DoT resolver of the running VPN (ADR-051, finding 47); its `dns_upstream` events bypass the ingestor. */
+    val dnsUpstream: DnsUpstreamState = DnsUpstreamState()
+
+    val engineClient: EngineClient =
+        EngineClient(GomobileEngineBinding, appScope, DnsUpstreamState.Tap(dnsUpstream, ingestor))
     val vpnState: VpnStateHolder = VpnStateHolder()
 
     private val _dnsStatus = MutableStateFlow<DnsStatus?>(null)
