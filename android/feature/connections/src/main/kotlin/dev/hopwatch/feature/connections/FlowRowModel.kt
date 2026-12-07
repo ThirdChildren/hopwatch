@@ -15,6 +15,8 @@ import dev.hopwatch.core.model.Uids
  */
 data class FlowRowModel(
     val id: Long,
+    /** Start of the flow: with [id], its place in the History (keyset paging, ADR-092); never shown. */
+    val startTs: Long,
     /** App label, "Unknown app" for UID -1 (finding 45), "UID n" for a UID without an `apps` row. */
     val app: String,
     /** Shown in place of the icon when the app has none. */
@@ -275,6 +277,7 @@ class FlowRowMapper(
             texts.string(R.string.connections_destination, protocolName(row.proto, texts), row.dstPort)
         return FlowRowModel(
             id = row.id,
+            startTs = row.startTs,
             app = app,
             appInitial = if (row.uid == Uids.UNKNOWN) "?" else initialOf(app),
             icon = row.appPackage?.let { icons(it) },

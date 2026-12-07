@@ -6,21 +6,25 @@ import androidx.room3.useWriterConnection
 import dev.hopwatch.core.data.TestDatabases
 import dev.hopwatch.core.data.db.dao.APPS_BETWEEN_SQL
 import dev.hopwatch.core.data.db.dao.COUNTRIES_BETWEEN_SQL
-import dev.hopwatch.core.data.db.dao.HISTORY_SQL
+import dev.hopwatch.core.data.db.dao.HISTORY_NEWER_SQL
+import dev.hopwatch.core.data.db.dao.HISTORY_NEWEST_SQL
+import dev.hopwatch.core.data.db.dao.HISTORY_OLDER_SQL
 import dev.hopwatch.core.data.db.dao.LIVE_SQL
 import dev.hopwatch.core.data.db.entities.AppEntity
 import dev.hopwatch.core.data.db.entities.FlowEntity
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * `EXPLAIN QUERY PLAN` of the list queries (P9b) for every combination of
- * the optional filters, with the bundled SQLite of the JVM tests: the History
- * walks the `startTs` index backwards over the range (no full scan, no sort),
- * the Live the `(endTs, startTs)` index. Checked on an empty database (the
+ * `EXPLAIN QUERY PLAN` of the list queries (P9b, keyset History of P9c) for
+ * every combination of the optional filters, with the bundled SQLite of the
+ * JVM tests: the three History queries walk the `startTs` index over the
+ * range, from the key on (no full scan, no sort, no `COUNT`), the Live the
+ * `(endTs, startTs)` index. Checked on an empty database (the
  * device: Room never runs ANALYZE) and after ANALYZE on a database with a
  * week of flows, where the planner could prefer another index.
  */
@@ -100,7 +104,10 @@ class ConnectionsQueryPlanTest {
 
     private fun bind(sql: String) = Positional(sql)
 
-    private fun historyValues(c: Combo): Map<String, Any?> =
+    private fun historyValues(
+        c: Combo,
+        extra: Map<String, Any?> = emptyMap(),
+    ): Map<String, Any?> =
         mapOf(
             "fromTs" to NOW - WEEK_MS,
             "toTs" to Long.MAX_VALUE,
@@ -109,7 +116,11 @@ class ConnectionsQueryPlanTest {
             "cc" to c.cc,
             "proto" to c.proto,
             "namePattern" to c.namePattern,
-        )
+            "limit" to 150,
+        ) + extra
+
+    /** A key three days into the week (the middle of the History). */
+    private val key: Map<String, Any?> = mapOf("ts" to NOW - 3 * DAY_MS, "id" to 12_345L)
 
     private fun liveValues(c: Combo): Map<String, Any?> =
         mapOf(
@@ -122,24 +133,35 @@ class ConnectionsQueryPlanTest {
 
     private suspend fun assertHistoryPlans(label: String) {
         for (c in combos) {
-            val steps = plan(HISTORY_SQL, historyValues(c))
-            println("history[$label] $c: $steps")
+            for ((name, sql) in listOf("newest" to HISTORY_NEWEST_SQL, "older" to HISTORY_OLDER_SQL)) {
+                val steps = plan(sql, historyValues(c, key))
+                println("history $name[$label] $c: $steps")
+                assertTrue(
+                    "$name $c $steps",
+                    steps.any {
+                        it.startsWith("SEARCH f USING INDEX index_flows_startTs (startTs>? AND startTs<?)")
+                    },
+                )
+                assertHistoryStep(name, c, steps)
+            }
+            val newer = plan(HISTORY_NEWER_SQL, historyValues(c, key))
+            println("history newer[$label] $c: $newer")
             assertTrue(
-                "$c $steps",
-                steps.any {
-                    it.startsWith("SEARCH f USING INDEX index_flows_startTs (startTs>? AND startTs<?)")
-                },
+                "newer $c $newer",
+                newer.any { it.startsWith("SEARCH f USING INDEX index_flows_startTs (startTs>? AND startTs<?)") },
             )
-            assertTrue("$c $steps", steps.any { it.startsWith("SEARCH a USING INTEGER PRIMARY KEY (rowid=?)") })
-            assertFalse("$c: no sort, the index gives the order: $steps", steps.any { "TEMP B-TREE" in it })
-            assertFalse("$c: no full scan: $steps", steps.any { it.startsWith("SCAN") })
-
-            // Room's PagingSource counts the rows of the same query at every refresh.
-            val count = plan("SELECT COUNT(*) FROM ($HISTORY_SQL)", historyValues(c))
-            println("count[$label] $c: $count")
-            assertTrue("$c $count", count.any { "USING INDEX index_flows_startTs (startTs>? AND startTs<?)" in it })
-            assertFalse("$c $count", count.any { it.startsWith("SCAN f") })
+            assertHistoryStep("newer", c, newer)
         }
+    }
+
+    private fun assertHistoryStep(
+        name: String,
+        c: Combo,
+        steps: List<String>,
+    ) {
+        assertTrue("$name $c $steps", steps.any { it.startsWith("SEARCH a USING INTEGER PRIMARY KEY (rowid=?)") })
+        assertFalse("$name $c: no sort, the index gives the order: $steps", steps.any { "TEMP B-TREE" in it })
+        assertFalse("$name $c: no full scan: $steps", steps.any { it.startsWith("SCAN") })
     }
 
     private suspend fun assertLivePlans(label: String) {
@@ -203,6 +225,85 @@ class ConnectionsQueryPlanTest {
         }
     }
 
+    /**
+     * The parameter the first seek of the `startTs` index starts from, read
+     * from the bytecode (`EXPLAIN`): `EXPLAIN QUERY PLAN` says
+     * `(startTs>? AND startTs<?)` whichever upper bound SQLite picked. A page
+     * after a key must seek to the key, not walk from the end of the range
+     * and skip every newer row.
+     */
+    private suspend fun seekParameter(
+        sql: String,
+        values: Map<String, Any?>,
+    ): String {
+        val positional = bind(sql)
+        val code =
+            db.useReaderConnection { connection ->
+                connection.usePrepared("EXPLAIN ${positional.sql}") { statement ->
+                    positional.names.forEachIndexed { i, name ->
+                        when (val v = values.getValue(name)) {
+                            null -> statement.bindNull(i + 1)
+                            is Long -> statement.bindLong(i + 1, v)
+                            is Int -> statement.bindLong(i + 1, v.toLong())
+                            is Boolean -> statement.bindLong(i + 1, if (v) 1 else 0)
+                            is String -> statement.bindText(i + 1, v)
+                            else -> error("type of $name")
+                        }
+                    }
+                    buildList {
+                        while (statement.step()) {
+                            add(
+                                Op(
+                                    statement.getText(1),
+                                    statement.getLong(2),
+                                    statement.getLong(3),
+                                    statement.getLong(4),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        val seek = code.indexOfFirst { it.code in SEEKS }
+        check(seek > 0) { "no seek in $code" }
+        // The key of a seek is in register p3, loaded just before by Variable p1 (parameter) -> p2 (register).
+        val load = code.subList(0, seek).last { it.code == "Variable" && it.p2 == code[seek].p3 }
+        return positional.names[load.p1.toInt() - 1]
+    }
+
+    private data class Op(
+        val code: String,
+        val p1: Long,
+        val p2: Long,
+        val p3: Long,
+    )
+
+    @Test
+    fun pagesAfterAndBeforeAKeySeekTheIndexAtTheKey() =
+        runTest {
+            // Why the explicit bound (P9c): without ANALYZE (as on the device), the row value next to
+            // `startTs < :toTs` makes SQLite 3.50 seek to :toTs and filter every newer row (about 2 ms
+            // instead of 0.1 ms one day from the end of a week of flows; ConnectionsQueryPlanTest, P9c).
+            val rowValue =
+                "SELECT f.id FROM flows f WHERE f.startTs >= :fromTs AND f.startTs < :toTs " +
+                    "AND (f.startTs, f.id) < (:ts, :id) ORDER BY f.startTs DESC, f.id DESC LIMIT :limit"
+            println(
+                "row value without ANALYZE seeks from: ${seekParameter(rowValue, historyValues(combos.first(), key))}",
+            )
+            for (label in listOf("empty", "analyzed")) {
+                if (label == "analyzed") {
+                    fillAWeek()
+                    db.useWriterConnection { it.usePrepared("ANALYZE") { s -> s.step() } }
+                }
+                for (c in combos) {
+                    val values = historyValues(c, key)
+                    assertEquals("older $label $c", "ts", seekParameter(HISTORY_OLDER_SQL, values))
+                    assertEquals("newer $label $c", "ts", seekParameter(HISTORY_NEWER_SQL, values))
+                    assertEquals("newest $label $c", "toTs", seekParameter(HISTORY_NEWEST_SQL, values))
+                }
+            }
+        }
+
     /** A week of flows at the "intense use" rate of docs/plans/M1.md §4.6 (8000 a day), 60 apps, 20 countries. */
     private suspend fun fillAWeek() {
         db.appDao().insertIgnore(
@@ -244,6 +345,8 @@ class ConnectionsQueryPlanTest {
     }
 
     private companion object {
+        /** Opcodes that position an index cursor on its first row. */
+        val SEEKS = setOf("SeekLE", "SeekLT", "SeekGE", "SeekGT")
         const val APP_UID = 10_123
         const val APPS = 60
         const val PER_DAY = 8_000

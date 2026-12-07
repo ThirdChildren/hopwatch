@@ -83,13 +83,13 @@ fun ConnectionsRoute(
     val history = viewModel.history.collectAsLazyPagingItems()
 
     // The history pager runs only while its list is on screen: tab selected,
-    // no detail on top, app in the foreground (Room invalidates it at every
-    // flush, finding 52). Hidden, it remembers where the list was.
+    // no detail on top, app in the foreground (Room reports a change at every
+    // flush, finding 52). Hidden, it remembers the row that was first on screen.
     val openId = detailId
     LifecycleStartEffect(tab, openId) {
         viewModel.onHistoryVisible(tab == ConnectionsTab.HISTORY && openId == null)
         onStopOrDispose {
-            viewModel.onHistoryVisible(false, currentHistoryListState.firstVisibleItemIndex)
+            viewModel.onHistoryVisible(false, history.firstLoadedRow(currentHistoryListState))
         }
     }
 
@@ -251,9 +251,30 @@ private fun LiveList(
 }
 
 /**
- * The History with placeholders: positions are absolute, so a pager that
- * restarts where the list was (finding 52) shows the same rows at the same
- * index; rows not loaded yet are placeholders of about a row's height.
+ * The first loaded row of the History from the first one on screen, with its
+ * index (a placeholder has no key): where the next pager starts. The list
+ * state and the items keep their last values while the list is hidden.
+ */
+internal fun LazyPagingItems<FlowRowModel>.firstLoadedRow(state: LazyListState): IndexedValue<FlowRowModel>? {
+    val first = state.firstVisibleItemIndex
+    val last =
+        minOf(
+            itemCount,
+            first +
+                state.layoutInfo.visibleItemsInfo.size
+                    .coerceAtLeast(1),
+        )
+    for (index in first until last) {
+        peek(index)?.let { return IndexedValue(index, it) }
+    }
+    return null
+}
+
+/**
+ * The History with placeholders before the first page: the pager of a row
+ * found again by its key (finding 52, 84, ADR-092) puts it at the index it
+ * had, with placeholders of about a row's height above it until the rows
+ * above are loaded again.
  */
 @Composable
 private fun HistoryList(
@@ -439,6 +460,7 @@ private fun FlowRowPreview() {
                 row =
                     FlowRowModel(
                         id = 1,
+                        startTs = 0,
                         app = "Vanadium",
                         appInitial = "V",
                         icon = null,

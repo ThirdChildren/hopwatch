@@ -14,6 +14,7 @@ import dev.hopwatch.core.data.db.entities.FlowEntity
 import dev.hopwatch.core.data.db.entities.SessionEntity
 import dev.hopwatch.core.data.repo.FlowListFilter
 import dev.hopwatch.core.data.repo.FlowRepository
+import dev.hopwatch.core.data.repo.HistoryKey
 import dev.hopwatch.core.data.repo.toModel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -159,12 +160,12 @@ class ConnectionsQueriesTest {
                 ),
             )
 
-            assertEquals(listOf(3L, 1L), page(repository.flowList(1_000, 9_000)).map { it.id })
+            assertEquals(listOf(3L, 1L), page(repository.historyPages(1_000, 9_000)).map { it.id })
             assertEquals(
                 listOf(3L, 2L, 1L),
-                page(repository.flowList(1_000, 9_000, includeFailed = true)).map { it.id },
+                page(repository.historyPages(1_000, 9_000, includeFailed = true)).map { it.id },
             )
-            assertEquals("Example", page(repository.flowList(1_000, 9_000)).first().appLabel)
+            assertEquals("Example", page(repository.historyPages(1_000, 9_000)).first().appLabel)
         }
 
     /** Flows 1..6 for the filter tests (P9b), all in [1_000, 9_000), the open ones also in the Live. */
@@ -184,7 +185,7 @@ class ConnectionsQueriesTest {
 
     private suspend fun ids(filter: FlowListFilter): Pair<List<Long>, List<Long>> =
         repository.openFlows(filter).first().map { it.id } to
-            page(repository.flowList(1_000, 9_000, filter = filter)).map { it.id }
+            page(repository.historyPages(1_000, 9_000, filter = filter)).map { it.id }
 
     private fun assertBoth(
         expected: List<Long>,
@@ -249,12 +250,12 @@ class ConnectionsQueriesTest {
             )
             val us = FlowListFilter(countryCode = "US")
 
-            assertEquals(listOf(6L, 3L, 1L), page(repository.flowList(1_000, 9_000, filter = us)).map { it.id })
+            assertEquals(listOf(6L, 3L, 1L), page(repository.historyPages(1_000, 9_000, filter = us)).map { it.id })
             assertEquals(
                 listOf(7L, 6L, 3L, 1L),
-                page(repository.flowList(1_000, 9_000, includeFailed = true, filter = us)).map { it.id },
+                page(repository.historyPages(1_000, 9_000, includeFailed = true, filter = us)).map { it.id },
             )
-            assertEquals(listOf(3L), page(repository.flowList(2_000, 6_000, filter = us)).map { it.id })
+            assertEquals(listOf(3L), page(repository.historyPages(2_000, 6_000, filter = us)).map { it.id })
         }
 
     @Test
@@ -273,22 +274,21 @@ class ConnectionsQueriesTest {
             assertEquals(listOf("DE"), repository.countriesBetween(9_000, 30_000).map { it.cc })
         }
 
-    /** The delayed invalidation of the History (P9b) relies on it: scrolling after a write reloads at once. */
+    /** The History follows the database through these changes (the delayed invalidation of ADR-089). */
     @Test
-    fun aHistoryLoadAfterAWriteAnswersInvalid() =
+    fun historyChangesFollowWritesToFlowsAndApps() =
         runTest {
-            flows.insertAll((1L..200L).map { flow(it, startTs = 1_000 + it, endTs = 2_000 + it, closeReason = "fin") })
-            val source = repository.flowList(0, Long.MAX_VALUE)
-            val first =
-                source.load(PagingSource.LoadParams.Refresh(null, 50, true)) as PagingSource.LoadResult.Page
-
-            flows.insertAll(listOf(flow(500, startTs = 1_500)))
-
-            val next = source.load(PagingSource.LoadParams.Append(first.nextKey!!, 50, true))
-            assertTrue("result: $next", next is PagingSource.LoadResult.Invalid)
+            repository.historyChanges().test {
+                awaitItem() // Room watches the tables
+                flows.insertAll(listOf(flow(1)))
+                assertTrue("flows" in awaitItem())
+                db.appDao().insertIgnore(listOf(app()))
+                assertTrue("apps" in awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
         }
 
-    private suspend fun page(source: PagingSource<Int, FlowListRow>): List<FlowListRow> {
+    private suspend fun page(source: PagingSource<HistoryKey, FlowListRow>): List<FlowListRow> {
         val pager = TestPager(PagingConfig(pageSize = 10, enablePlaceholders = false), source)
         return (pager.refresh() as PagingSource.LoadResult.Page).data
     }

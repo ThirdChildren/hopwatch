@@ -4,7 +4,9 @@ package dev.hopwatch.feature.connections
 import androidx.paging.PagingConfig
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -100,7 +102,14 @@ class ListPacingTest {
         override fun getRefreshKey(state: PagingState<Int, String>): Int? = 42
     }
 
-    private fun TestScope.delayed(source: FakeSource) = DelayedInvalidationPagingSource(source, backgroundScope, 5_000)
+    /** Room's changes of the History tables as the pager counts them: -1 until Room watches them. */
+    private val changes = MutableStateFlow(0L)
+
+    private fun TestScope.delayed(source: FakeSource) =
+        DelayedInvalidationPagingSource(source, changes, backgroundScope, 5_000)
+
+    private suspend fun DelayedInvalidationPagingSource<Int, String>.page() =
+        load(PagingSource.LoadParams.Append(1, 10, false))
 
     @Test
     fun aDatabaseChangeReachesTheListAfterTheDelayOnlyOnce() =
@@ -109,29 +118,84 @@ class ListPacingTest {
             val list = delayed(room)
             var invalidations = 0
             list.registerInvalidatedCallback { invalidations++ }
+            runCurrent()
 
-            room.invalidate()
+            changes.value++ // a flush
+            runCurrent()
+            changes.value++ // another one meanwhile: still one invalidation
             runCurrent()
             assertFalse(list.invalid)
             advanceTimeBy(4_999)
             assertFalse(list.invalid)
             advanceTimeBy(2)
             assertTrue(list.invalid)
+            assertTrue(room.invalid)
             assertEquals(1, invalidations)
             assertTrue(list.jumpingSupported)
             assertEquals(42, list.getRefreshKey(PagingState(emptyList(), null, PagingConfig(pageSize = 50), 0)))
         }
 
     @Test
-    fun invalidatingTheListInvalidatesRoomAndCancelsTheTimer() =
+    fun aPageOfAStaleSourceReloadsAtOnce() =
+        runTest {
+            val room = FakeSource()
+            val list = delayed(room)
+            runCurrent()
+            assertTrue(list.page() is PagingSource.LoadResult.Page)
+
+            changes.value++
+            runCurrent()
+            assertTrue("scrolling after a flush: refresh now", list.page() is PagingSource.LoadResult.Invalid)
+            assertEquals(1, room.loads)
+            assertTrue(
+                "the refresh of new pages still loads",
+                list.load(PagingSource.LoadParams.Refresh(null, 10, false)) is PagingSource.LoadResult.Page,
+            )
+        }
+
+    @Test
+    fun theFirstLoadWaitsUntilRoomWatchesTheTables() =
+        runTest {
+            changes.value = -1
+            val room = FakeSource()
+            val list = delayed(room)
+            val load = async { list.page() }
+            runCurrent()
+            assertFalse("not before Room watches the tables", load.isCompleted)
+
+            changes.value = 0 // Room's first value: watching, nothing changed
+            runCurrent()
+            assertTrue(load.await() is PagingSource.LoadResult.Page)
+            advanceTimeBy(10_000)
+            assertFalse("watching is not a change", list.invalid)
+        }
+
+    @Test
+    fun aListDroppedBeforeRoomWatchesDoesNotLeaveALoadWaiting() =
+        runTest {
+            changes.value = -1
+            val list = delayed(FakeSource())
+            val load = async { list.page() }
+            runCurrent()
+            assertFalse(load.isCompleted)
+
+            list.invalidate() // a new filter or the screen hidden: Room never answered
+            runCurrent()
+            assertTrue("the pending load returns", load.isCompleted)
+        }
+
+    @Test
+    fun invalidatingTheListInvalidatesTheDelegateAndCancelsTheTimer() =
         runTest {
             val room = FakeSource()
             // Foreground scope: advanceUntilIdle would skip a timer of backgroundScope.
-            val list = DelayedInvalidationPagingSource(room, this, 5_000)
+            val list = DelayedInvalidationPagingSource(room, changes, this, 5_000)
             var invalidations = 0
             list.registerInvalidatedCallback { invalidations++ }
+            runCurrent()
 
-            room.invalidate()
+            changes.value++
+            runCurrent()
             list.invalidate()
             assertTrue(room.invalid)
             val stopped = testScheduler.currentTime
@@ -141,7 +205,7 @@ class ListPacingTest {
 
             val other = FakeSource()
             delayed(other).invalidate()
-            assertTrue("a new filter drops Room's observer too", other.invalid)
+            assertTrue("a new filter drops the delegate too", other.invalid)
         }
 
     @Test

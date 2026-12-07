@@ -25,12 +25,14 @@ import dev.hopwatch.core.data.db.dao.FlowListRow
 import dev.hopwatch.core.data.repo.AppIcons
 import dev.hopwatch.core.data.repo.FlowListFilter
 import dev.hopwatch.core.data.repo.FlowRepository
+import dev.hopwatch.core.data.repo.HistoryKey
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,8 +42,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -87,13 +92,14 @@ data class ListTexts(
  *   and again only when a visible duration changes ([paced]); an unchanged
  *   row keeps its instance ([RowModelCache], finding 53). Collected only
  *   while the tab is on screen (`WhileSubscribed(0)`).
- * - **History**: Paging 3 on the Room `PagingSource` over the chosen range
- *   (1 h, 24 h, 7 days or whole days), failed attempts hidden unless asked.
- *   Room invalidates the source at every flush: the list follows at most
- *   once per [HISTORY_REFRESH_MS] ([DelayedInvalidationPagingSource]). The
- *   pager runs only while [onHistoryVisible] says the list is on screen (tab
- *   selected, no detail on top, app in the foreground); it restarts at the
- *   position the list had (finding 52).
+ * - **History**: Paging 3 with keyset pages on `(startTs, id)` over the
+ *   chosen range (1 h, 24 h, 7 days or whole days), failed attempts hidden
+ *   unless asked, never a `COUNT` (finding 80, ADR-092). Room reports a
+ *   change at every flush: the list follows at most once per
+ *   [HISTORY_REFRESH_MS] ([DelayedInvalidationPagingSource]). The pager runs
+ *   only while [onHistoryVisible] says the list is on screen (tab selected,
+ *   no detail on top, app in the foreground); it restarts at the row that
+ *   was first on screen, found by its key, not by its index (finding 52, 84).
  *
  * Filters (app, name, country, protocol for both tabs; range and failed
  * attempts for the History) live in the [SavedStateHandle]; the name filter
@@ -104,7 +110,9 @@ data class ListTexts(
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class ConnectionsViewModel(
     private val openFlows: (FlowListFilter) -> Flow<List<FlowListRow>>,
-    private val historySource: (HistoryQuery) -> PagingSource<Int, FlowListRow>,
+    private val historySource: (HistoryQuery) -> PagingSource<HistoryKey, FlowListRow>,
+    /** Room's changes of the History tables: a first value once watched, then one per write (`historyChanges`). */
+    private val historyChanges: () -> Flow<*> = { flowOf(Unit) },
     private val appChoices: suspend (fromTs: Long, toTs: Long) -> List<AppOptionRow>,
     private val countryChoices: suspend (fromTs: Long, toTs: Long) -> List<CountryOptionRow>,
     icons: suspend (packageName: String) -> ImageBitmap?,
@@ -136,8 +144,12 @@ class ConnectionsViewModel(
     /** The name filter as the queries see it: 300 ms after the last key, at once when cleared. */
     private val appliedDomain = MutableStateFlow(selection.value.domain)
 
-    /** First item of the History on screen when it was last hidden: where its next pager starts. */
-    private var historyAnchor: Int = savedState.get<Int>(KEY_ANCHOR) ?: 0
+    /**
+     * First row of the History on screen when it was last hidden, by key:
+     * where its next pager starts (null: the top). Saved as its three values;
+     * any of them missing, of the wrong type or out of range is the top.
+     */
+    private var historyAnchor: HistoryKey? = restoreAnchor(savedState)
 
     /** The query of the last History pager: another query starts from the top. */
     private var pagerQuery: FilterSelection? = null
@@ -207,7 +219,7 @@ class ConnectionsViewModel(
                     emptyFlow()
                 } else {
                     // Other filters: the list starts from the top (the screen resets its state too).
-                    if (pagerQuery != null && pagerQuery != query) historyAnchor = 0
+                    if (pagerQuery != null && pagerQuery != query) historyAnchor = null
                     pagerQuery = query
                     pager(query)
                 }
@@ -222,17 +234,20 @@ class ConnectionsViewModel(
 
     /**
      * The History list entered (true) or left (false) the screen: tab
-     * changed, detail opened on top, app in the background. [firstVisibleIndex]
-     * is the first item on screen when it leaves: the next pager starts
-     * there (finding 52).
+     * changed, detail opened on top, app in the background. [firstVisible]
+     * is the first loaded row on screen when it leaves, with its index: the
+     * next pager starts at its key, with as many placeholders before it as
+     * its index, so the list shows it where it was (finding 52, 84). Index 0
+     * is the top; null (nothing loaded on screen) keeps the last place.
      */
     fun onHistoryVisible(
         visible: Boolean,
-        firstVisibleIndex: Int = historyAnchor,
+        firstVisible: IndexedValue<FlowRowModel>? = null,
     ) {
-        if (!visible) {
-            historyAnchor = firstVisibleIndex.coerceAtLeast(0)
-            savedState[KEY_ANCHOR] = historyAnchor
+        if (!visible && firstVisible != null) {
+            val (index, row) = firstVisible
+            historyAnchor = if (index <= 0) null else HistoryKey(row.startTs, row.id, index)
+            saveAnchor()
         }
         historyVisible.value = visible
     }
@@ -328,8 +343,19 @@ class ConnectionsViewModel(
     private fun FilterSelection.queryWithoutName(): FilterSelection = copy(domain = "", appLabel = null)
 
     private fun resetHistoryAnchor() {
-        historyAnchor = 0
-        savedState[KEY_ANCHOR] = 0
+        historyAnchor = null
+        saveAnchor()
+    }
+
+    private fun saveAnchor() {
+        val anchor = historyAnchor
+        if (anchor == null) {
+            ANCHOR_KEYS.forEach { savedState.remove<Any>(it) }
+        } else {
+            savedState[KEY_ANCHOR_TS] = anchor.startTs
+            savedState[KEY_ANCHOR_ID] = anchor.id
+            savedState[KEY_ANCHOR_INDEX] = anchor.index
+        }
     }
 
     private fun appChoice(row: AppOptionRow): FilterChoice =
@@ -456,47 +482,57 @@ class ConnectionsViewModel(
         }.distinctUntilChanged()
     }
 
+    /**
+     * One History pager for [query]: one Room observer of the History tables
+     * for its whole life, counted in `changes` (-1 until Room watches them)
+     * and read by each of its sources ([DelayedInvalidationPagingSource]).
+     */
     private fun pager(query: FilterSelection): Flow<PagingData<FlowRowModel>> {
         val cache = RowModelCache(mapper, capacity = HISTORY_CACHE_ROWS)
         val lock = Mutex()
-        val anchor = historyAnchor
-        val config =
-            PagingConfig(
-                pageSize = PAGE_SIZE,
-                enablePlaceholders = true,
-                jumpThreshold = PAGE_SIZE * JUMP_PAGES,
-            )
-        // The first source starts where the list was; Paging computes the next keys itself.
-        return Pager(config, initialKey = (anchor - PAGE_SIZE).coerceAtLeast(0).takeIf { anchor > 0 }) {
-            val (from, to) = query.window(now())
-            DelayedInvalidationPagingSource(
-                delegate =
-                    historySource(
-                        HistoryQuery(
-                            fromTs = from,
-                            toTs = to,
-                            includeFailed = query.includeFailed,
-                            filter = query.listFilter(),
-                        ),
-                    ),
-                scope = historyScope,
-                delayMs = HISTORY_REFRESH_MS,
-            )
-        }.flow.map { data ->
-            val t = now()
-            val formats = texts.formatKey() to iconsVersion()
-            data.map { row ->
-                lock.withLock {
-                    cache.checkFormats(formats)
-                    cache.model(row, t)
-                }
+        // Placeholders keep the places of the rows (the index of HistoryKey), not jumps: keys are not positions.
+        val config = PagingConfig(pageSize = PAGE_SIZE, enablePlaceholders = true)
+        return flow {
+            coroutineScope {
+                val changes = MutableStateFlow(-1L)
+                launch { historyChanges().collect { changes.update { it + 1 } } }
+                // The first source starts at the row that was first on screen; Paging computes the next keys.
+                val pages =
+                    Pager(config, initialKey = historyAnchor) {
+                        val (from, to) = query.window(now())
+                        DelayedInvalidationPagingSource(
+                            delegate =
+                                historySource(
+                                    HistoryQuery(
+                                        fromTs = from,
+                                        toTs = to,
+                                        includeFailed = query.includeFailed,
+                                        filter = query.listFilter(),
+                                    ),
+                                ),
+                            changes = changes,
+                            scope = this,
+                            delayMs = HISTORY_REFRESH_MS,
+                        )
+                    }.flow
+                emitAll(
+                    pages.map { data ->
+                        val t = now()
+                        val formats = texts.formatKey() to iconsVersion()
+                        data.map { row ->
+                            lock.withLock {
+                                cache.checkFormats(formats)
+                                cache.model(row, t)
+                            }
+                        }
+                    },
+                )
             }
         }
     }
 
     companion object {
         const val PAGE_SIZE: Int = 50
-        private const val JUMP_PAGES = 3
 
         /** Mapped History rows kept for reuse across refreshes (a few loaded pages). */
         private const val HISTORY_CACHE_ROWS = 1_000
@@ -512,7 +548,32 @@ class ConnectionsViewModel(
         private const val MAX_DOMAIN_LENGTH = 253
 
         private const val KEY_TAB = "connections.tab"
-        private const val KEY_ANCHOR = "connections.historyAnchor"
+        private const val KEY_ANCHOR_TS = "connections.historyAnchor.startTs"
+        private const val KEY_ANCHOR_ID = "connections.historyAnchor.id"
+        private const val KEY_ANCHOR_INDEX = "connections.historyAnchor.index"
+        private val ANCHOR_KEYS = listOf(KEY_ANCHOR_TS, KEY_ANCHOR_ID, KEY_ANCHOR_INDEX)
+
+        /** The place of P9b, an index: no longer read, removed at the first restore. */
+        private const val KEY_ANCHOR_P9B = "connections.historyAnchor"
+
+        /**
+         * The largest place restored, far beyond a History scrolled by hand
+         * (a week of a busy phone is ~60k rows): a corrupt value cannot make
+         * the list allocate a huge number of placeholders.
+         */
+        internal const val MAX_ANCHOR_INDEX = 1_000_000
+
+        /**
+         * The saved place of the History; null (the top) if any value is
+         * missing, of another type, or its index is outside 1..[MAX_ANCHOR_INDEX].
+         */
+        private fun restoreAnchor(savedState: SavedStateHandle): HistoryKey? {
+            savedState.remove<Any>(KEY_ANCHOR_P9B)
+            val startTs = savedState.get<Any>(KEY_ANCHOR_TS) as? Long ?: return null
+            val id = savedState.get<Any>(KEY_ANCHOR_ID) as? Long ?: return null
+            val index = savedState.get<Any>(KEY_ANCHOR_INDEX) as? Int ?: return null
+            return if (index in 1..MAX_ANCHOR_INDEX) HistoryKey(startTs, id, index) else null
+        }
 
         // Manual wiring (ADR-049).
         fun factory(
@@ -525,7 +586,8 @@ class ConnectionsViewModel(
                     icons.watchPackages(app)
                     ConnectionsViewModel(
                         openFlows = { filter -> repository.openFlows(filter) },
-                        historySource = { q -> repository.flowList(q.fromTs, q.toTs, q.includeFailed, q.filter) },
+                        historySource = { q -> repository.historyPages(q.fromTs, q.toTs, q.includeFailed, q.filter) },
+                        historyChanges = repository::historyChanges,
                         appChoices = repository::appsBetween,
                         countryChoices = repository::countriesBetween,
                         icons = icons::get,

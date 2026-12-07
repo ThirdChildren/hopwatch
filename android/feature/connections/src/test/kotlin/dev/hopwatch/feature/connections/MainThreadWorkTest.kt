@@ -3,7 +3,6 @@ package dev.hopwatch.feature.connections
 
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.SavedStateHandle
-import androidx.paging.testing.asPagingSourceFactory
 import androidx.paging.testing.asSnapshot
 import app.cash.turbine.test
 import dev.hopwatch.core.data.db.dao.FlowListRow
@@ -129,7 +128,7 @@ class MainThreadWorkTest {
             val vm =
                 ConnectionsViewModel(
                     openFlows = { emptyFlow() },
-                    historySource = { listOf(listRow(1), listRow(2)).asPagingSourceFactory()() },
+                    historySource = { historySourceOf(listOf(listRow(1), listRow(2))) },
                     appChoices = { _, _ -> emptyList() },
                     countryChoices = { _, _ -> emptyList() },
                     icons = icons,
@@ -140,7 +139,7 @@ class MainThreadWorkTest {
                 )
             vm.onHistoryVisible(true)
 
-            assertEquals(listOf(1L, 2L), vm.history.asSnapshot().map { it.id })
+            assertEquals(listOf(2L, 1L), vm.history.asSnapshot().map { it.id })
             assertEquals(listOf<ContinuationInterceptor>(compute), iconContexts.distinct())
         }
 

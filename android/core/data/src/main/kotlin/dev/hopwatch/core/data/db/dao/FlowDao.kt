@@ -89,8 +89,10 @@ interface FlowDao {
     suspend fun countOpen(sessionId: Long): Int
 
     /**
-     * Flows started in [fromTs, toTs), newest first. List queries always have
-     * a time range, so the `startTs` index bounds the scan (docs/DATA_MODEL.md).
+     * Flows started in [fromTs, toTs), newest first, by offset: Room counts the
+     * rows at every refresh and pages with `OFFSET`. **Only for tests**
+     * (`DaoTest`, the control of `HistoryPagingTest`): the History pages by key
+     * ([historyNewest], [historyOlder], [historyNewer], ADR-092).
      */
     @Query("SELECT * FROM flows WHERE startTs >= :fromTs AND startTs < :toTs ORDER BY startTs DESC, id DESC")
     fun pageByStart(
@@ -114,15 +116,17 @@ interface FlowDao {
     ): Flow<List<FlowListRow>>
 
     /**
-     * The History list (P9a, filters of P9b): flows started in
-     * [fromTs, toTs), newest first, with their app. Failed attempts
+     * The History (P9a, filters of P9b, keyset paging of P9c, ADR-092): the
+     * newest [limit] flows started in [fromTs, toTs), newest first
+     * (`startTs DESC, id DESC`), with their app. Failed attempts
      * (`dial_failed`) only with [includeFailed] (docs/plans/M1.md §5). One
-     * query for every combination of filters (null = no filter): the time
-     * range is always there, so the `startTs` index bounds the scan and
-     * gives the order (`EXPLAIN QUERY PLAN` in `ConnectionsQueryPlanTest`).
+     * query for every combination of filters (null = no filter, see
+     * [LIST_FILTERS]): the time range is always there, so the `startTs` index
+     * bounds the scan and gives the order (`EXPLAIN QUERY PLAN` in
+     * `ConnectionsQueryPlanTest`). Never a `COUNT`.
      */
-    @Query(HISTORY_SQL)
-    fun pageList(
+    @Query(HISTORY_NEWEST_SQL)
+    suspend fun historyNewest(
         fromTs: Long,
         toTs: Long,
         includeFailed: Boolean,
@@ -130,7 +134,46 @@ interface FlowDao {
         cc: String?,
         proto: Int?,
         namePattern: String?,
-    ): PagingSource<Int, FlowListRow>
+        limit: Int,
+    ): List<FlowListRow>
+
+    /**
+     * The next History page: at most [limit] flows after the key
+     * ([ts], [id]) in the History order (older: `startTs < ts`, or the same
+     * `startTs` and a smaller `id`), started from [fromTs] on, newest first.
+     * The caller keeps [ts] below the end of the range ([HISTORY_OLDER_SQL]).
+     */
+    @Query(HISTORY_OLDER_SQL)
+    suspend fun historyOlder(
+        fromTs: Long,
+        ts: Long,
+        id: Long,
+        includeFailed: Boolean,
+        uid: Int?,
+        cc: String?,
+        proto: Int?,
+        namePattern: String?,
+        limit: Int,
+    ): List<FlowListRow>
+
+    /**
+     * The previous History page: at most [limit] flows before the key
+     * ([ts], [id]) in the History order (newer), started before [toTs],
+     * **oldest first** (the nearest to the key first). The caller keeps [ts]
+     * at or above the start of the range ([HISTORY_NEWER_SQL]).
+     */
+    @Query(HISTORY_NEWER_SQL)
+    suspend fun historyNewer(
+        ts: Long,
+        id: Long,
+        toTs: Long,
+        includeFailed: Boolean,
+        uid: Int?,
+        cc: String?,
+        proto: Int?,
+        namePattern: String?,
+        limit: Int,
+    ): List<FlowListRow>
 
     /** The apps with flows started in [fromTs, toTs), for the app filter (read when its menu opens). */
     @Query(APPS_BETWEEN_SQL)
@@ -207,10 +250,40 @@ private const val LIST_ORDER: String = "ORDER BY f.startTs DESC, f.id DESC"
 internal const val LIVE_SQL: String =
     "$LIST_SELECT WHERE f.endTs IS NULL AND $LIST_FILTERS $LIST_ORDER LIMIT :limit"
 
-/** The History list query (also read by the query plan test). */
-internal const val HISTORY_SQL: String =
-    "$LIST_SELECT WHERE f.startTs >= :fromTs AND f.startTs < :toTs " +
-        "AND (:includeFailed OR f.closeReason IS NOT 'dial_failed') AND $LIST_FILTERS $LIST_ORDER"
+/** What the History keeps besides the range: failed attempts only when asked, and the filters. */
+private const val HISTORY_KEEP: String =
+    "(:includeFailed OR f.closeReason IS NOT 'dial_failed') AND $LIST_FILTERS"
+
+/** The first History page, from the newest flow of the range (also read by the query plan test). */
+internal const val HISTORY_NEWEST_SQL: String =
+    "$LIST_SELECT WHERE f.startTs >= :fromTs AND f.startTs < :toTs AND $HISTORY_KEEP $LIST_ORDER LIMIT :limit"
+
+/**
+ * The History page after the key (`:ts`, `:id`), keyset paging (ADR-092):
+ * `startTs < :ts OR (startTs = :ts AND id < :id)`, written as an explicit
+ * upper bound on `startTs` (`startTs <= :ts`, the caller keeps `:ts` below
+ * the end of the range) plus the tie-break on `id` for the rows of the same
+ * millisecond, so the `startTs` index is entered at the key whatever SQLite
+ * infers. The row value `(startTs, id) < (:ts, :id)` next to
+ * `startTs < :toTs` makes SQLite 3.50 without ANALYZE (as on the device)
+ * enter at `:toTs` and skip every newer row; the plain `OR` is bounded by
+ * 3.50 too, but by an inference the system SQLite of older Android versions
+ * is not checked for (`ConnectionsQueryPlanTest` reads the seek from the
+ * bytecode). `flows.id` is the rowid, already in the index: same order, no
+ * sort.
+ */
+internal const val HISTORY_OLDER_SQL: String =
+    "$LIST_SELECT WHERE f.startTs >= :fromTs AND f.startTs <= :ts AND (f.startTs < :ts OR f.id < :id) " +
+        "AND $HISTORY_KEEP $LIST_ORDER LIMIT :limit"
+
+/**
+ * The History page before the key (`:ts`, `:id`): `startTs > :ts OR
+ * (startTs = :ts AND id > :id)`, as a lower bound on `startTs` plus the
+ * tie-break, walking the index forward from the key (oldest first).
+ */
+internal const val HISTORY_NEWER_SQL: String =
+    "$LIST_SELECT WHERE f.startTs >= :ts AND f.startTs < :toTs AND (f.startTs > :ts OR f.id > :id) " +
+        "AND $HISTORY_KEEP ORDER BY f.startTs ASC, f.id ASC LIMIT :limit"
 
 /** The apps of the flows in a range, for the app filter (also read by the query plan test). */
 internal const val APPS_BETWEEN_SQL: String =

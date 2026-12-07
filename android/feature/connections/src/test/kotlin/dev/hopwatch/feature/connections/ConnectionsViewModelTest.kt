@@ -6,18 +6,20 @@ import androidx.paging.PagingDataEvent
 import androidx.paging.PagingDataPresenter
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
-import androidx.paging.testing.asPagingSourceFactory
 import androidx.paging.testing.asSnapshot
 import app.cash.turbine.test
 import dev.hopwatch.core.data.db.dao.AppOptionRow
 import dev.hopwatch.core.data.db.dao.CountryOptionRow
 import dev.hopwatch.core.data.db.dao.FlowListRow
 import dev.hopwatch.core.data.repo.FlowListFilter
+import dev.hopwatch.core.data.repo.HistoryKey
 import dev.hopwatch.core.model.Flow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
@@ -56,6 +58,9 @@ class ConnectionsViewModelTest {
     private var historyRows: List<FlowListRow> = emptyList()
     private val queries = mutableListOf<HistoryQuery>()
     private val sources = mutableListOf<RecordingSource>()
+
+    /** Room's writes to the History tables after its first value (the tables watched). */
+    private val flushes = MutableSharedFlow<Unit>()
     private val choiceRanges = mutableListOf<Pair<Long, Long>>()
     private val zone = ZoneId.of("Europe/Rome")
 
@@ -71,9 +76,9 @@ class ConnectionsViewModelTest {
 
     /** Records the load parameters (initial key of the pager, finding 52). */
     private class RecordingSource(
-        private val delegate: PagingSource<Int, FlowListRow>,
-    ) : PagingSource<Int, FlowListRow>() {
-        val loads = mutableListOf<LoadParams<Int>>()
+        private val delegate: PagingSource<HistoryKey, FlowListRow>,
+    ) : PagingSource<HistoryKey, FlowListRow>() {
+        val loads = mutableListOf<LoadParams<HistoryKey>>()
 
         init {
             registerInvalidatedCallback { delegate.invalidate() }
@@ -81,12 +86,13 @@ class ConnectionsViewModelTest {
 
         override val jumpingSupported: Boolean get() = delegate.jumpingSupported
 
-        override suspend fun load(params: LoadParams<Int>): LoadResult<Int, FlowListRow> {
+        override suspend fun load(params: LoadParams<HistoryKey>): LoadResult<HistoryKey, FlowListRow> {
             loads += params
             return delegate.load(params)
         }
 
-        override fun getRefreshKey(state: PagingState<Int, FlowListRow>): Int? = delegate.getRefreshKey(state)
+        override fun getRefreshKey(state: PagingState<HistoryKey, FlowListRow>): HistoryKey? =
+            delegate.getRefreshKey(state)
     }
 
     private fun viewModel(savedState: SavedStateHandle = SavedStateHandle()) =
@@ -97,7 +103,13 @@ class ConnectionsViewModelTest {
             },
             historySource = { query ->
                 queries += query
-                RecordingSource(historyRows.asPagingSourceFactory()()).also { sources += it }
+                RecordingSource(historySourceOf(historyRows)).also { sources += it }
+            },
+            historyChanges = {
+                flow {
+                    emit(Unit)
+                    emitAll(flushes)
+                }
             },
             appChoices = { from, to ->
                 choiceRanges += from to to
@@ -388,7 +400,7 @@ class ConnectionsViewModelTest {
             assertEquals(1, queries.size)
 
             base = 5_000
-            sources.last().invalidate() // Room: a flush changed the table
+            flushes.emit(Unit) // Room: a flush changed the table
             advanceTimeBy(ConnectionsViewModel.HISTORY_REFRESH_MS - 1)
             runCurrent()
             assertEquals("a flush does not reload at once (finding 53)", 1, queries.size)
@@ -403,27 +415,56 @@ class ConnectionsViewModelTest {
 
             vm.onHistoryVisible(false)
             runCurrent()
-            sources.last().invalidate()
+            flushes.emit(Unit)
             advanceTimeBy(ConnectionsViewModel.HISTORY_REFRESH_MS * 2)
             runCurrent()
             assertEquals("hidden: no reload", 2, queries.size)
         }
 
     /** Key of the first load of the latest pager (its initial key). */
-    private fun firstKey(): Int? =
+    private fun firstKey(): HistoryKey? =
         sources
             .last()
             .loads
             .first()
             .key
 
+    /** Rows 1..400 at the same time are in the order 400..1: the row at [index] (as the screen reports it). */
+    private fun shown(index: Int): IndexedValue<FlowRowModel> =
+        IndexedValue(index, rowModel(historyRows.size - index.toLong()))
+
+    /** The key a pager starts from after the row at [index] was first on screen. */
+    private fun placeAt(index: Int): HistoryKey = HistoryKey(startTs = 0, id = historyRows.size - index.toLong(), index)
+
+    private fun rowModel(id: Long): FlowRowModel =
+        FlowRowModel(
+            id = id,
+            startTs = 0,
+            app = "",
+            appInitial = "",
+            icon = null,
+            name = "",
+            nameKind = NameKind.ADDRESS,
+            otherDnsName = false,
+            destination = "",
+            country = null,
+            asOrg = null,
+            details = "",
+            traffic = "",
+            trafficDescription = "",
+            time = "",
+            screenOff = false,
+            failed = false,
+        )
+
     /** Collects the History like the screen does (LazyPagingItems), so the pagers load. */
-    private fun TestScope.present(vm: ConnectionsViewModel) {
+    private fun TestScope.present(vm: ConnectionsViewModel): PagingDataPresenter<FlowRowModel> {
         val presenter =
             object : PagingDataPresenter<FlowRowModel>(dispatcher) {
                 override suspend fun presentPagingDataEvent(event: PagingDataEvent<FlowRowModel>) = Unit
             }
         backgroundScope.launch { vm.history.collectLatest { presenter.collectFrom(it) } }
+        return presenter
     }
 
     @Test
@@ -437,12 +478,12 @@ class ConnectionsViewModelTest {
             assertNull("first pager: from the top", firstKey())
 
             // The detail opens on top of the list at item 230 (finding 52), then closes.
-            vm.onHistoryVisible(false, firstVisibleIndex = 230)
+            vm.onHistoryVisible(false, shown(230))
             runCurrent()
             vm.onHistoryVisible(true)
             runCurrent()
             assertEquals(2, sources.size)
-            assertEquals(230 - ConnectionsViewModel.PAGE_SIZE, firstKey())
+            assertEquals(placeAt(230), firstKey())
 
             // Other filters: from the top again.
             vm.onProtoSelected(ProtoFilter.UDP)
@@ -456,12 +497,12 @@ class ConnectionsViewModelTest {
         runTest(dispatcher) {
             historyRows = (1L..400L).map { listRow(it) }
             val saved = SavedStateHandle()
-            viewModel(saved).onHistoryVisible(false, firstVisibleIndex = 120)
+            viewModel(saved).onHistoryVisible(false, shown(120))
 
             val vm = viewModel(saved)
             vm.onHistoryVisible(true)
             vm.history.asSnapshot()
-            assertEquals(120 - ConnectionsViewModel.PAGE_SIZE, firstKey())
+            assertEquals(placeAt(120), firstKey())
         }
 
     @Test
@@ -470,7 +511,7 @@ class ConnectionsViewModelTest {
             historyRows = (1L..400L).map { listRow(it) }
             val vm = viewModel()
             present(vm)
-            vm.onHistoryVisible(false, firstVisibleIndex = 230)
+            vm.onHistoryVisible(false, shown(230))
             // History -> Live -> History: hidden again before the list reported where it was.
             vm.onHistoryVisible(true)
             runCurrent()
@@ -479,7 +520,7 @@ class ConnectionsViewModelTest {
             vm.onHistoryVisible(true)
             runCurrent()
 
-            assertEquals(230 - ConnectionsViewModel.PAGE_SIZE, firstKey())
+            assertEquals(placeAt(230), firstKey())
         }
 
     @Test
@@ -487,7 +528,7 @@ class ConnectionsViewModelTest {
         runTest(dispatcher) {
             historyRows = (1L..400L).map { listRow(it) }
             val saved = SavedStateHandle()
-            viewModel(saved).onHistoryVisible(false, firstVisibleIndex = 120)
+            viewModel(saved).onHistoryVisible(false, shown(120))
 
             // Restored, the filters change on the Live tab before the History ran a pager.
             val vm = viewModel(saved)
@@ -497,20 +538,20 @@ class ConnectionsViewModelTest {
             runCurrent()
             assertNull(firstKey())
 
-            vm.onHistoryVisible(false, firstVisibleIndex = 300)
+            vm.onHistoryVisible(false, shown(300))
             vm.onDomainChanged("example")
             advanceTimeBy(ConnectionsViewModel.DOMAIN_DEBOUNCE_MS + 1)
             vm.onHistoryVisible(true)
             runCurrent()
             assertNull("a new name is another query too", firstKey())
 
-            vm.onHistoryVisible(false, firstVisibleIndex = 300)
+            vm.onHistoryVisible(false, shown(300))
             vm.onDomainChanged("example")
             vm.onChoice(ChoiceKind.APP, null)
             advanceTimeBy(ConnectionsViewModel.DOMAIN_DEBOUNCE_MS + 1)
             vm.onHistoryVisible(true)
             runCurrent()
-            assertEquals("the same query keeps the position", 300 - ConnectionsViewModel.PAGE_SIZE, firstKey())
+            assertEquals("the same query keeps the position", placeAt(300), firstKey())
         }
 
     @Test
@@ -518,7 +559,7 @@ class ConnectionsViewModelTest {
         runTest(dispatcher) {
             historyRows = (1L..400L).map { listRow(it) }
             val saved = SavedStateHandle()
-            viewModel(saved).onHistoryVisible(false, firstVisibleIndex = 120)
+            viewModel(saved).onHistoryVisible(false, shown(120))
 
             val vm = viewModel(saved)
             vm.onDomainChanged("example")
@@ -528,6 +569,109 @@ class ConnectionsViewModelTest {
             runCurrent()
 
             assertNull(firstKey())
+        }
+
+    /** Rows written while the detail is open (finding 84): the row first on screen comes back at its index. */
+    @Test
+    fun theRowFirstOnScreenComesBackAtItsPlaceWithNewRowsAbove() =
+        runTest(dispatcher) {
+            historyRows = (1L..400L).map { listRow(it) }
+            val vm = viewModel()
+            val presenter = present(vm)
+            vm.onHistoryVisible(true)
+            runCurrent()
+
+            vm.onHistoryVisible(false, shown(230)) // the detail opens on row 170
+            runCurrent()
+            historyRows = (1L..405L).map { listRow(it) } // five new flows meanwhile
+            vm.onHistoryVisible(true) // the detail closes
+            runCurrent()
+
+            assertEquals(HistoryKey(startTs = 0, id = 170, index = 230), firstKey())
+            assertEquals("same row, same place: the list does not move", 170L, presenter.peek(230)?.id)
+            assertEquals(230, presenter.snapshot().placeholdersBefore)
+
+            // Scrolling up loads the rows above, the new ones at the top, each once.
+            repeat(10) {
+                presenter[presenter.snapshot().placeholdersBefore.coerceAtLeast(0)]
+                runCurrent()
+            }
+            val loaded = presenter.snapshot().items.map { it.id }
+            assertEquals(0, presenter.snapshot().placeholdersBefore)
+            assertEquals((405L downTo 1L).take(loaded.size), loaded)
+            assertEquals("the top reached: the five new rows moved it down", 170L, presenter.peek(235)?.id)
+        }
+
+    @Test
+    fun theTopOfTheListRestartsFromTheTop() =
+        runTest(dispatcher) {
+            historyRows = (1L..400L).map { listRow(it) }
+            val saved = SavedStateHandle()
+            val vm = viewModel(saved)
+            present(vm)
+            vm.onHistoryVisible(false, shown(230))
+            vm.onHistoryVisible(false, shown(0))
+            vm.onHistoryVisible(true)
+            runCurrent()
+
+            assertNull(firstKey())
+            assertTrue("nothing saved for the top", saved.keys().none { it.startsWith("connections.historyAnchor") })
+        }
+
+    @Test
+    fun aCorruptSavedPlaceStartsFromTheTop() =
+        runTest(dispatcher) {
+            historyRows = (1L..400L).map { listRow(it) }
+            val corrupt =
+                listOf(
+                    mapOf<String, Any>(
+                        "connections.historyAnchor.startTs" to "0",
+                        "connections.historyAnchor.id" to 170L,
+                    ),
+                    mapOf<String, Any>(
+                        "connections.historyAnchor.startTs" to 0L,
+                        "connections.historyAnchor.id" to 170L,
+                    ),
+                    mapOf<String, Any>(
+                        "connections.historyAnchor.startTs" to 0L,
+                        "connections.historyAnchor.id" to 170,
+                        "connections.historyAnchor.index" to 230,
+                    ),
+                    mapOf<String, Any>(
+                        "connections.historyAnchor.startTs" to 0L,
+                        "connections.historyAnchor.id" to 170L,
+                        "connections.historyAnchor.index" to -3,
+                    ),
+                    mapOf<String, Any>(
+                        "connections.historyAnchor.startTs" to 0L,
+                        "connections.historyAnchor.id" to 170L,
+                        "connections.historyAnchor.index" to 0,
+                    ),
+                    mapOf<String, Any>(
+                        "connections.historyAnchor.startTs" to 0L,
+                        "connections.historyAnchor.id" to 170L,
+                        "connections.historyAnchor.index" to ConnectionsViewModel.MAX_ANCHOR_INDEX + 1,
+                    ),
+                    // The index of P9b: not a key.
+                    mapOf<String, Any>("connections.historyAnchor" to 230),
+                )
+            for (values in corrupt) {
+                val saved = SavedStateHandle(values)
+                val vm = viewModel(saved)
+                vm.onHistoryVisible(true)
+                vm.history.asSnapshot()
+                assertNull("$values", firstKey())
+                assertFalse("the place of P9b is dropped", saved.contains("connections.historyAnchor"))
+            }
+
+            val valid =
+                mapOf<String, Any>(
+                    "connections.historyAnchor.startTs" to 0L,
+                    "connections.historyAnchor.id" to 170L,
+                    "connections.historyAnchor.index" to 230,
+                )
+            viewModel(SavedStateHandle(valid)).apply { onHistoryVisible(true) }.history.asSnapshot()
+            assertEquals(placeAt(230), firstKey())
         }
 
     @Test
@@ -837,6 +981,59 @@ class ConnectionsViewModelTest {
         vm.onTabSelected(ConnectionsTab.HISTORY)
         assertEquals(ConnectionsTab.HISTORY, vm.tab.value)
     }
+
+    /** One Room observer per pager (ADR-089): not one per refresh, the old one gone with its pager, none while hidden. */
+    @Test
+    fun oneRoomObserverPerPagerAndNoneWhileHidden() =
+        runTest(dispatcher) {
+            historyRows = (1L..400L).map { listRow(it) }
+            val vm = viewModel()
+            present(vm)
+            vm.onHistoryVisible(true)
+            runCurrent()
+            assertEquals(1, flushes.subscriptionCount.value)
+            repeat(5) {
+                flushes.emit(Unit)
+                advanceTimeBy(6_000)
+                runCurrent()
+            }
+            assertEquals("one observer per pager", 1, flushes.subscriptionCount.value)
+            vm.onProtoSelected(ProtoFilter.UDP)
+            runCurrent()
+            assertEquals("filter change: old observer gone", 1, flushes.subscriptionCount.value)
+            vm.onHistoryVisible(false, null)
+            runCurrent()
+            assertEquals("hidden: no observer", 0, flushes.subscriptionCount.value)
+        }
+
+    /** A pager started from the saved place: its refresh keeps the rows at their places (itemsBefore > 0 in getRefreshKey). */
+    @Test
+    fun aRefreshAfterARestoredPlaceKeepsTheRowsInPlace() =
+        runTest(dispatcher) {
+            historyRows = (1L..400L).map { listRow(it) }
+            val vm = viewModel()
+            val presenter = present(vm)
+            vm.onHistoryVisible(true)
+            runCurrent()
+            vm.onHistoryVisible(false, shown(230))
+            runCurrent()
+            vm.onHistoryVisible(true)
+            runCurrent()
+            presenter[330]
+            runCurrent()
+            historyRows = (1L..403L).map { listRow(it) }
+            flushes.emit(Unit)
+            advanceTimeBy(ConnectionsViewModel.HISTORY_REFRESH_MS + 1)
+            runCurrent()
+            assertEquals("restored, then refreshed", 3, sources.size)
+            assertEquals(
+                "from the row half a page above the last read",
+                HistoryKey(0, 145, 255),
+                sources[2].loads.first().key,
+            )
+            assertEquals(145L, presenter.peek(255)?.id)
+            assertEquals(70L, presenter.peek(330)?.id)
+        }
 
     private fun utcMidnight(date: LocalDate): Long = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 }

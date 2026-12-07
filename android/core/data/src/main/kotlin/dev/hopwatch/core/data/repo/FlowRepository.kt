@@ -31,8 +31,12 @@ import kotlinx.coroutines.flow.Flow as Stream
 class FlowRepository(
     private val db: HopDatabase,
 ) {
-    /** Flows started in [fromTs, toTs), newest first (rows; map with [toModel] in the pager). */
-    fun flowsBetween(
+    /**
+     * Flows started in [fromTs, toTs), newest first, by offset (counts the rows
+     * at every refresh). Not used by the app: the History pages by key
+     * ([historyPages], ADR-092).
+     */
+    internal fun flowsBetween(
         fromTs: Long,
         toTs: Long,
     ): PagingSource<Int, FlowEntity> = db.flowDao().pageByStart(fromTs, toTs)
@@ -47,24 +51,24 @@ class FlowRepository(
         db.flowDao().observeOpen(filter.uid, filter.countryCode, filter.proto, filter.namePattern(), limit)
 
     /**
-     * Flows started in [fromTs, toTs) with their app matching [filter],
-     * newest first; failed attempts only with [includeFailed].
+     * The History: flows started in [fromTs, toTs) with their app matching
+     * [filter], newest first; failed attempts only with [includeFailed].
+     * Keyset paging without `COUNT` (ADR-092); the source does not follow
+     * the database by itself: invalidate it after [historyChanges].
      */
-    fun flowList(
+    fun historyPages(
         fromTs: Long,
         toTs: Long,
         includeFailed: Boolean = false,
         filter: FlowListFilter = FlowListFilter.NONE,
-    ): PagingSource<Int, FlowListRow> =
-        db.flowDao().pageList(
-            fromTs = fromTs,
-            toTs = toTs,
-            includeFailed = includeFailed,
-            uid = filter.uid,
-            cc = filter.countryCode,
-            proto = filter.proto,
-            namePattern = filter.namePattern(),
-        )
+    ): HistoryPagingSource = HistoryPagingSource(DaoHistoryRows(db.flowDao(), fromTs, toTs, includeFailed, filter))
+
+    /**
+     * The tables of the History (`flows`, `apps`): a first value as soon as
+     * Room watches them, then one after each write that changed them.
+     */
+    fun historyChanges(): Stream<Set<String>> =
+        db.invalidationTracker.createFlow(*HISTORY_TABLES, emitInitialState = true)
 
     /** The apps with flows started in [fromTs, toTs) (choices of the app filter). */
     suspend fun appsBetween(
@@ -168,6 +172,8 @@ class FlowRepository(
 
     companion object {
         private const val DAY_MS = 24L * 60 * 60 * 1000
+
+        private val HISTORY_TABLES = arrayOf("flows", "apps")
 
         /** Most open flows the Live list shows. */
         const val LIVE_LIMIT: Int = 500

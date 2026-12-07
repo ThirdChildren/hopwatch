@@ -2,6 +2,9 @@
 package dev.hopwatch.feature.connections
 
 import dev.hopwatch.core.data.db.dao.FlowListRow
+import dev.hopwatch.core.data.repo.HistoryKey
+import dev.hopwatch.core.data.repo.HistoryPagingSource
+import dev.hopwatch.core.data.repo.HistoryRows
 import java.time.Instant
 import java.time.ZoneId
 
@@ -82,3 +85,30 @@ fun listRow(
     appLabel = appLabel,
     appPackage = appPackage,
 )
+
+/** The History over [rows] with the keyset logic of the app ([HistoryPagingSource]), in the History order. */
+class ListHistoryRows(
+    rows: List<FlowListRow>,
+) : HistoryRows {
+    private val ordered = rows.sortedWith(compareByDescending<FlowListRow> { it.startTs }.thenByDescending { it.id })
+
+    override suspend fun newest(limit: Int): List<FlowListRow> = ordered.take(limit)
+
+    override suspend fun after(
+        key: HistoryKey,
+        inclusive: Boolean,
+        limit: Int,
+    ): List<FlowListRow> = ordered.filter { (inclusive && it.isKey(key)) || it.isOlderThan(key) }.take(limit)
+
+    override suspend fun before(
+        key: HistoryKey,
+        limit: Int,
+    ): List<FlowListRow> = ordered.filter { !it.isKey(key) && !it.isOlderThan(key) }.asReversed().take(limit)
+
+    private fun FlowListRow.isKey(key: HistoryKey) = startTs == key.startTs && id == key.id
+
+    private fun FlowListRow.isOlderThan(key: HistoryKey) =
+        startTs < key.startTs || (startTs == key.startTs && id < key.id)
+}
+
+fun historySourceOf(rows: List<FlowListRow>): HistoryPagingSource = HistoryPagingSource(ListHistoryRows(rows))

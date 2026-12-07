@@ -4,13 +4,16 @@ package dev.hopwatch.feature.connections
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
 import dev.hopwatch.core.data.db.dao.FlowListRow
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
@@ -156,37 +159,42 @@ internal fun <T, R> paced(
     }
 
 /**
- * Room's `PagingSource` with its invalidation delayed by [delayMs]
- * (finding 53): Room invalidates the History at every flush (every second
- * with the screen on), and every refresh counts the whole range again.
- * The list follows the database at most once per [delayMs] while it is only
- * looked at; a load that needs the invalidated source (scrolling) refreshes
- * at once, because Room answers `Invalid`. Invalidating this source
- * invalidates the delegate.
+ * The History source with the database followed at most once per
+ * [delayMs] (finding 53, ADR-089): Room reports a change of the History
+ * tables at every flush (every second with the screen on). [changes] counts
+ * them for the whole pager: -1 until Room watches the tables, then one more
+ * per change (one Room observer per pager, not one per source). The first
+ * change after this source was created invalidates it [delayMs] later; until
+ * then a page next to the rows already shown (scrolling) answers `Invalid`,
+ * so the list refreshes at once instead of mixing old and new rows. The first
+ * load waits for Room to watch the tables, so no write is missed between the
+ * two. Invalidating this source invalidates the delegate.
  */
-internal class DelayedInvalidationPagingSource<Value : Any>(
-    private val delegate: PagingSource<Int, Value>,
-    private val scope: CoroutineScope,
+internal class DelayedInvalidationPagingSource<Key : Any, Value : Any>(
+    private val delegate: PagingSource<Key, Value>,
+    changes: StateFlow<Long>,
+    scope: CoroutineScope,
     private val delayMs: Long,
-) : PagingSource<Int, Value>() {
-    // Room calls back on its own thread, Paging on another.
-    private val lock = Any()
-    private var pending: Job? = null
+) : PagingSource<Key, Value>() {
+    private val watching = CompletableDeferred<Unit>()
+
+    @Volatile private var stale = false
+
+    private val watcher: Job =
+        scope.launch {
+            val created = changes.first { it >= 0 }
+            watching.complete(Unit)
+            changes.first { it > created }
+            stale = true
+            delay(delayMs)
+            invalidate()
+        }
 
     init {
-        delegate.registerInvalidatedCallback {
-            synchronized(lock) {
-                if (pending == null && !invalid) {
-                    pending =
-                        scope.launch {
-                            delay(delayMs)
-                            invalidate()
-                        }
-                }
-            }
-        }
+        // Cancelled before Room answered (pager gone): a pending load must not wait forever.
+        watcher.invokeOnCompletion { watching.complete(Unit) }
         registerInvalidatedCallback {
-            synchronized(lock) { pending?.cancel() }
+            watcher.cancel()
             delegate.invalidate()
         }
     }
@@ -195,7 +203,11 @@ internal class DelayedInvalidationPagingSource<Value : Any>(
 
     override val keyReuseSupported: Boolean get() = delegate.keyReuseSupported
 
-    override suspend fun load(params: LoadParams<Int>): LoadResult<Int, Value> = delegate.load(params)
+    override suspend fun load(params: LoadParams<Key>): LoadResult<Key, Value> {
+        watching.await()
+        if (stale && params !is LoadParams.Refresh) return LoadResult.Invalid()
+        return delegate.load(params)
+    }
 
-    override fun getRefreshKey(state: PagingState<Int, Value>): Int? = delegate.getRefreshKey(state)
+    override fun getRefreshKey(state: PagingState<Key, Value>): Key? = delegate.getRefreshKey(state)
 }
